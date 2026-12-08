@@ -340,6 +340,23 @@ function renderCourses() {
   updateStats();
 }
 
+function showLiveTableBanner(message, kind = "info") {
+  const banner = $("liveTableResultBanner");
+  if (!banner) return;
+  banner.textContent = message;
+  banner.className = `alert ${kind === "error" ? "alert-error" : kind === "warn" ? "alert-warn" : ""}`;
+  if (kind === "success") {
+    banner.style.background = "#dcfce7";
+    banner.style.color = "#166534";
+    banner.style.borderColor = "#86efac";
+  } else {
+    banner.style.background = "";
+    banner.style.color = "";
+    banner.style.borderColor = "";
+  }
+  banner.classList.remove("hidden");
+}
+
 function renderLiveTdtuTable() {
   const tbody = $("tdtuLiveTableBody");
   if (!tbody) return;
@@ -475,24 +492,44 @@ function renderLiveTdtuTable() {
       actBtn.addEventListener("click", async () => {
         const act = actBtn.dataset.act;
         if (act === "reg") {
+          const t0 = performance.now();
+          showLiveTableBanner(`⏳ Đang gửi lệnh ĐK lớp ${sec.section_id} lên cổng TDTU (thường mất 2–5 giây)...`, "warn");
           await withButtonLoading(actBtn, "Đang ĐK...", async () => {
             const res = await api("/api/register", {
               method: "POST",
               body: JSON.stringify({ section_id: sec.section_id }),
             });
+            const secElapsed = ((performance.now() - t0) / 1000).toFixed(1);
             if (res.result?.needs_verification) {
               openVerifyModal(res.result.challenge || { section_id: sec.section_id, needs_captcha: true });
             }
-            showToast(res.result?.message || "Đã gửi lệnh đăng ký!", res.result?.success ? "success" : "warn");
+            const ok = Boolean(res.result?.success);
+            const msg = res.result?.message || (ok ? "Đăng ký thành công!" : "Chưa đăng ký được.");
+            showLiveTableBanner(
+              ok
+                ? `✅ ĐĂNG KÝ THÀNH CÔNG (${secElapsed}s): ${msg} — Lớp đã chuyển sang nền xám & thêm vào mục Đã đăng ký!`
+                : `❌ CHƯA ĐĂNG KÝ ĐƯỢC (${secElapsed}s): ${msg}`,
+              ok ? "success" : "error"
+            );
+            showToast(msg, ok ? "success" : "warn");
             await refreshPortalData(false);
           });
         } else if (act === "drop") {
+          const t0 = performance.now();
+          showLiveTableBanner(`⏳ Đang gửi lệnh hủy lớp ${sec.section_id} lên cổng TDTU...`, "warn");
           await withButtonLoading(actBtn, "Đang hủy...", async () => {
             const res = await api("/api/drop", {
               method: "POST",
               body: JSON.stringify({ section_id: sec.section_id }),
             });
-            showToast(res.result?.message || "Đã gửi lệnh hủy!", res.result?.success ? "success" : "warn");
+            const secElapsed = ((performance.now() - t0) / 1000).toFixed(1);
+            const ok = Boolean(res.result?.success);
+            const msg = res.result?.message || (ok ? "Đã hủy môn!" : "Chưa hủy được.");
+            showLiveTableBanner(
+              ok ? `✅ ĐÃ HỦY THÀNH CÔNG (${secElapsed}s): ${msg}` : `❌ CHƯA HỦY ĐƯỢC (${secElapsed}s): ${msg}`,
+              ok ? "success" : "error"
+            );
+            showToast(msg, ok ? "success" : "warn");
             await refreshPortalData(false);
           });
         } else if (act === "snipe") {
@@ -1127,30 +1164,40 @@ async function init() {
           showToast("Hãy tick ít nhất 1 nhóm lớp trong bảng trước khi bấm Đăng ký!", "warn");
           return;
         }
+        const t0 = performance.now();
+        showLiveTableBanner(
+          `⏳ Đang gửi lệnh ĐK ${ids.length} nhóm (${ids.join(", ")}) lên cổng TDTU — thường mất 2–5 giây...`,
+          "warn"
+        );
         let okCount = 0;
-        let lastMsg = "";
+        const details = [];
         for (const sid of ids) {
           const res = await api("/api/register", {
             method: "POST",
             body: JSON.stringify({ section_id: sid }),
           });
-          lastMsg = res.result?.message || "";
+          const msg = res.result?.message || "";
           if (res.result?.needs_verification) {
             openVerifyModal(res.result.challenge || { section_id: sid, needs_captcha: true });
+            details.push(`${sid}: Cần xác minh CAPTCHA`);
             break;
           }
           if (res.result?.success) {
             okCount++;
             state.liveTickedSections.delete(sid);
+            details.push(`✓ ${sid}`);
+          } else {
+            details.push(`✕ ${sid}: ${msg}`);
           }
         }
+        const secElapsed = ((performance.now() - t0) / 1000).toFixed(1);
         await refreshPortalData(false);
-        showToast(
+        const summary =
           okCount === ids.length
-            ? `Đã đăng ký thành công ${okCount}/${ids.length} nhóm lớp!`
-            : `Đăng ký xong ${okCount}/${ids.length} nhóm. ${lastMsg}`,
-          okCount > 0 ? "success" : "warn"
-        );
+            ? `✅ ĐĂNG KÝ THÀNH CÔNG ${okCount}/${ids.length} nhóm trên cổng TDTU (${secElapsed}s): ${details.join(" • ")} — Đã cập nhật vào danh sách Đã đăng ký!`
+            : `❌ KẾT QUẢ ĐK (${okCount}/${ids.length} thành công trong ${secElapsed}s): ${details.join(" • ")}`;
+        showLiveTableBanner(summary, okCount === ids.length ? "success" : okCount > 0 ? "warn" : "error");
+        showToast(summary, okCount > 0 ? "success" : "warn");
       });
   }
   $("btnOptimize").onclick = () =>

@@ -18,6 +18,7 @@ import json
 import os
 import re
 import threading
+import time
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -621,6 +622,8 @@ class TDTULiveAdapter(PortalAdapter):
         self._portal_meta: Dict = {}
         self._stdportal_home_url: str = ""
         self._stdportal_html: str = ""
+        self._dky_cache: Optional[Dict] = None
+        self._dky_cache_ts: float = 0.0
 
     def _load_config(self) -> Dict:
         if os.path.exists(self._config_path):
@@ -883,6 +886,8 @@ class TDTULiveAdapter(PortalAdapter):
             self._portal_meta = {}
             self._stdportal_home_url = ""
             self._stdportal_html = ""
+            self._dky_cache = None
+            self._dky_cache_ts = 0.0
 
     def get_profile(self) -> Optional[StudentProfile]:
         with self._lock:
@@ -933,16 +938,24 @@ class TDTULiveAdapter(PortalAdapter):
         path = self._portal_meta.get("menus", {}).get("register") or self._config.get("courses_path", "/default.aspx?go=dky")
         return urllib.parse.urljoin(self._config["dkmh_base_url"].rstrip("/") + "/", path)
 
-    def _fetch_dky_state(self) -> Dict:
+    def _fetch_dky_state(self, force: bool = False) -> Dict:
+        now = time.monotonic()
+        if not force and self._dky_cache is not None and (now - self._dky_cache_ts) < 3.0:
+            return self._dky_cache
         url = self._dky_url()
         _, html = self._fetch_text(url, method="GET")
         stripped = html.lstrip()
         if stripped.startswith("{") or stripped.startswith("["):
             data = json.loads(html)
-            return {"is_json": True, "courses": self._parse_courses(data)}
+            res = {"is_json": True, "courses": self._parse_courses(data)}
+            self._dky_cache = res
+            self._dky_cache_ts = time.monotonic()
+            return res
         parsed = parse_tdtu_dky_page_html(html)
         parsed["is_json"] = False
         parsed["url"] = url
+        self._dky_cache = parsed
+        self._dky_cache_ts = time.monotonic()
         return parsed
 
     def list_courses(self, query: str = "") -> List[Course]:
@@ -1201,6 +1214,11 @@ class TDTULiveAdapter(PortalAdapter):
                     extra_headers={"Referer": dky["url"]},
                 )
                 after = parse_tdtu_dky_page_html(resp_html)
+                if after.get("courses"):
+                    after["is_json"] = False
+                    after["url"] = dky["url"]
+                    self._dky_cache = after
+                    self._dky_cache_ts = time.monotonic()
                 if section_id in after.get("checked_section_ids", []):
                     return RegistrationResult(True, "OK", f"Đăng ký thành công lớp {section_id} trên dkmh.tdtu.edu.vn!", target_sec)
 
@@ -1257,6 +1275,11 @@ class TDTULiveAdapter(PortalAdapter):
                     extra_headers={"Referer": dky["url"]},
                 )
                 after = parse_tdtu_dky_page_html(resp_html)
+                if after.get("courses"):
+                    after["is_json"] = False
+                    after["url"] = dky["url"]
+                    self._dky_cache = after
+                    self._dky_cache_ts = time.monotonic()
                 if section_id not in after.get("checked_section_ids", []):
                     return RegistrationResult(True, "OK", f"Đã hủy lớp {section_id} thành công trên dkmh.tdtu.edu.vn!")
                 return RegistrationResult(False, "ERROR", f"Không thể hủy lớp {section_id} trên cổng TDTU.")
