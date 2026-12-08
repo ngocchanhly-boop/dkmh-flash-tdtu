@@ -356,6 +356,7 @@ class _TDTUDkyPageParser(HTMLParser):
         super().__init__()
         self.hidden_inputs: Dict[str, str] = {}
         self.submit_buttons: List[Tuple[str, str]] = []  # (name, value)
+        self.page_checkboxes: List[Dict] = []  # checkboxes outside table rows (e.g., "Tôi đã đọc và hiểu...")
         self.rows: List[Dict] = []  # {cells: [str], checkboxes: [{name, value, checked}]}
         self.captcha_field: Optional[str] = None
         self.captcha_img_src: Optional[str] = None
@@ -390,7 +391,7 @@ class _TDTUDkyPageParser(HTMLParser):
             low_id_name = f"{name} {attr_map.get('id', '')} {attr_map.get('placeholder', '')}".lower()
             if itype == "hidden" and name:
                 self.hidden_inputs[name] = val
-            elif itype == "submit" and name:
+            elif itype in ("submit", "button") and name:
                 self.submit_buttons.append((name, val))
             elif itype == "password" and name:
                 self.password_confirm_field = name
@@ -398,9 +399,13 @@ class _TDTUDkyPageParser(HTMLParser):
                 tok in low_id_name for tok in ("captcha", "mabaomat", "maxacnhan", "verify", "securitycode")
             ):
                 self.captcha_field = name
-            elif itype == "checkbox" and self._in_tr and name:
+            elif itype == "checkbox" and name:
                 checked = "checked" in attr_map
-                self._current_checkboxes.append({"name": name, "value": val or "on", "checked": checked})
+                cb = {"name": name, "value": val or "on", "checked": checked}
+                if self._in_tr:
+                    self._current_checkboxes.append(cb)
+                else:
+                    self.page_checkboxes.append(cb)
 
     def handle_endtag(self, tag: str) -> None:
         t = tag.lower()
@@ -427,7 +432,7 @@ def parse_tdtu_dky_page_html(html: str) -> Dict:
     p.feed(html or "")
 
     code_re = re.compile(r"^[A-Z0-9]{5,8}$")
-    cap_re = re.compile(r"^(\d+)\s*/\s*(\d+)$")
+    cap_re = re.compile(r"(\d+)\s*/\s*(\d+)")
 
     courses_map: Dict[str, Course] = {}
     checkbox_map: Dict[str, Dict] = {}  # section_id -> {name, value, checked}
@@ -439,7 +444,7 @@ def parse_tdtu_dky_page_html(html: str) -> Dict:
         if len(cells) < 6:
             continue
 
-        # Locate course code cell (usually col 1 or col 2 when 2 checkbox cols exist)
+        # Locate course code cell (col 1 or col 2 when 2 checkbox cols exist)
         code_idx = -1
         for i in range(min(4, len(cells))):
             if code_re.match(cells[i].strip().upper()):
@@ -454,11 +459,11 @@ def parse_tdtu_dky_page_html(html: str) -> Dict:
         credits = int(credits_raw) if credits_raw.isdigit() else 0
         group_id = cells[code_idx + 3].strip() or "01"
 
-        # Find SL/Tối đa (e.g., "44/48" or "60/60")
+        # Find SL/Tối đa (e.g., "30/35" or "19 / 30" inside nested spans)
         enrolled, capacity = 0, 40
         cap_idx = code_idx + 4
         for j in range(code_idx + 4, min(len(cells), code_idx + 7)):
-            cm = cap_re.match(cells[j].strip())
+            cm = cap_re.search(cells[j])
             if cm:
                 enrolled, capacity = int(cm.group(1)), int(cm.group(2))
                 cap_idx = j
@@ -476,17 +481,19 @@ def parse_tdtu_dky_page_html(html: str) -> Dict:
 
         slots = parse_tdtu_schedule_cell(sched_text)
         section_id = f"{code}-N{group_id}"
-        # Disambiguate if duplicate group_id exists
         if section_id in checkbox_map:
             section_id = f"{code}-N{group_id}-{len(checkbox_map) + 1}"
+
+        # Split dotted lab group like "01.1" into group_id="01", lab_id="1"
+        base_group, lab_id = (group_id.split(".", 1) if "." in group_id else (group_id, None))
 
         sec = Section(
             section_id=section_id,
             course_code=code,
             course_name=name,
             credits=credits,
-            group_id=group_id,
-            lab_id=None,
+            group_id=base_group,
+            lab_id=lab_id,
             lecturer=lecturer,
             capacity=capacity,
             enrolled=enrolled,
@@ -499,13 +506,12 @@ def parse_tdtu_dky_page_html(html: str) -> Dict:
                 name=name,
                 credits=credits,
                 faculty="TDTU",
-                has_lab=("thí nghiệm" in name.lower() or "thực hành" in name.lower()),
+                has_lab=("thí nghiệm" in name.lower() or "thực hành" in name.lower() or lab_id is not None),
                 sections=[],
             )
         courses_map[code].sections.append(sec)
 
         if cbs:
-            # First checkbox is the primary registration checkbox
             primary_cb = cbs[0]
             checkbox_map[section_id] = primary_cb
             if primary_cb["checked"]:
@@ -524,6 +530,7 @@ def parse_tdtu_dky_page_html(html: str) -> Dict:
     return {
         "courses": list(courses_map.values()),
         "checkbox_map": checkbox_map,
+        "page_checkboxes": p.page_checkboxes,
         "checked_section_ids": checked_section_ids,
         "hidden_inputs": p.hidden_inputs,
         "register_btn": register_btn,
@@ -1121,8 +1128,10 @@ class TDTULiveAdapter(PortalAdapter):
                         },
                     )
 
-                # Build real ASP.NET WebForms POST payload: hidden inputs + all existing checked + target checkbox + verification + 'Đăng ký' button
+                # Build real ASP.NET WebForms POST payload: hidden inputs + agreement checkboxes + all existing checked + target checkbox + verification + 'Đăng ký' button
                 form_data: Dict[str, str] = dict(dky.get("hidden_inputs", {}))
+                for pcb in dky.get("page_checkboxes", []):
+                    form_data[pcb["name"]] = pcb["value"]
                 for sid in dky.get("checked_section_ids", []):
                     cb = cb_map.get(sid)
                     if cb:
@@ -1180,8 +1189,10 @@ class TDTULiveAdapter(PortalAdapter):
                 if section_id not in cb_map:
                     return RegistrationResult(False, "ERROR", f"Không tìm thấy lớp {section_id} trên trang ĐKMH để hủy.")
 
-                # Keep all OTHER checked sections, omit target section_id, and submit 'Đăng ký' (ASP.NET updates enrollment set)
+                # Keep all OTHER checked sections + agreement checkboxes, omit target section_id, and submit 'Đăng ký'
                 form_data: Dict[str, str] = dict(dky.get("hidden_inputs", {}))
+                for pcb in dky.get("page_checkboxes", []):
+                    form_data[pcb["name"]] = pcb["value"]
                 for sid in dky.get("checked_section_ids", []):
                     if sid == section_id:
                         continue
