@@ -23,16 +23,44 @@ const state = {
 
 const $ = (id) => document.getElementById(id);
 
-async function api(path, options = {}) {
-  const res = await fetch(path, {
-    headers: { "Content-Type": "application/json" },
-    ...options,
-  });
-  const data = await res.json().catch(() => ({}));
-  if (!res.ok) {
-    throw new Error(data.error || data.message || `Lỗi HTTP ${res.status}`);
+async function api(path, options = {}, timeoutMs = 18000) {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    const res = await fetch(path, {
+      headers: { "Content-Type": "application/json" },
+      signal: controller.signal,
+      ...options,
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) {
+      throw new Error(data.error || data.message || `Lỗi máy chủ (HTTP ${res.status})`);
+    }
+    return data;
+  } catch (err) {
+    if (err.name === "AbortError") {
+      throw new Error("Kết nối máy chủ quá lâu (timeout 18 giây). Vui lòng thử lại!");
+    }
+    throw err;
+  } finally {
+    clearTimeout(timer);
   }
-  return data;
+}
+
+async function withButtonLoading(btn, loadingText, fn) {
+  if (!btn || btn.disabled) return;
+  const orig = btn.textContent;
+  btn.disabled = true;
+  btn.textContent = loadingText;
+  try {
+    return await fn();
+  } catch (err) {
+    showToast(err.message || "Có lỗi xảy ra, vui lòng thử lại!", "error");
+    throw err;
+  } finally {
+    btn.disabled = false;
+    btn.textContent = orig;
+  }
 }
 
 function escapeHtml(str) {
@@ -148,7 +176,8 @@ function renderAuthViews() {
     $("loginView").classList.add("hidden");
     $("dashboardView").classList.remove("hidden");
     $("userChip").classList.remove("hidden");
-    $("userLabel").textContent = `${state.profile.mssv} • ${state.profile.semester}`;
+    const connPrefix = state.mode === "live" ? "🟢 Đã kết nối • " : "🔵 Mô phỏng • ";
+    $("userLabel").textContent = `${connPrefix}${state.profile.mssv} • ${state.profile.semester}`;
 
     const banner = $("connectionBanner");
     const bText = $("connectionBannerText");
@@ -569,15 +598,22 @@ async function refreshPortalData(clearWarnings = true) {
   }
 }
 
-async function loadNews() {
+async function loadNews(forceRefresh = false) {
   const box = $("newsList");
   if (!box) return;
-  box.innerHTML = `<div class="log-empty">Đang tải mục Thông báo từ Cổng thông tin sinh viên...</div>`;
+  box.innerHTML = `<div class="log-empty">⏳ Đang tải mục Thông báo từ Cổng thông tin sinh viên...</div>`;
   try {
-    const data = await api("/api/news");
+    const data = await api(forceRefresh ? "/api/news?refresh=1" : "/api/news");
     const items = data.items || [];
     if (!items.length) {
-      box.innerHTML = `<div class="log-empty">${escapeHtml(data.message || "Chưa có thông báo mới.")}</div>`;
+      const portalLink = data.source_url || "https://stdportal.tdtu.edu.vn";
+      box.innerHTML = `
+        <div class="log-empty">
+          <div>${escapeHtml(data.message || "Chưa tìm thấy thông báo mới.")}</div>
+          <div style="margin-top:8px;">
+            <a class="btn btn-secondary btn-xs" href="${escapeHtml(portalLink)}" target="_blank" rel="noopener noreferrer" style="text-decoration:none;">Mở trực tiếp Cổng thông báo TDTU ↗</a>
+          </div>
+        </div>`;
       return;
     }
     box.innerHTML = items
@@ -596,7 +632,8 @@ async function loadNews() {
       )
       .join("");
   } catch (err) {
-    box.innerHTML = `<div class="log-empty">Lỗi tải thông báo: ${escapeHtml(err.message)}</div>`;
+    box.innerHTML = `<div class="log-empty">❌ Lỗi tải thông báo: ${escapeHtml(err.message)}</div>`;
+    showToast(`Thông báo: ${err.message}`, "error");
   }
 }
 
@@ -860,21 +897,28 @@ async function init() {
   };
 
   $("courseSearch").oninput = () => renderCourses();
-  $("btnOptimize").onclick = () => runOptimize();
-  $("btnOneClickAuto").onclick = async () => {
-    const ok = await runOptimize();
-    if (ok) await startAutoRegForActivePlan();
-  };
-  $("btnAutoWatch").onclick = async () => {
-    const raw = ($("inputWatchCodes")?.value || "").trim();
-    const typedCodes = raw
-      ? raw.split(/[,;\s]+/).map((s) => s.trim().toUpperCase()).filter(Boolean)
-      : [...state.selectedCourseCodes];
-    if (!typedCodes.length) {
-      showToast("Hãy nhập mã môn (vd: 306102, 602021) hoặc tích chọn môn trước!", "warn");
-      return;
-    }
-    try {
+  $("btnOptimize").onclick = () =>
+    withButtonLoading($("btnOptimize"), "⏳ Đang tính lịch tối ưu...", async () => {
+      const ok = await runOptimize();
+      if (ok) showToast("Đã tìm thấy phương án lịch tối ưu!", "success");
+      else showToast("Không tìm thấy phương án khớp — xem cảnh báo ở mục 3.", "warn");
+    });
+  $("btnOneClickAuto").onclick = () =>
+    withButtonLoading($("btnOneClickAuto"), "⏳ Đang tìm & đăng ký...", async () => {
+      const ok = await runOptimize();
+      if (ok) await startAutoRegForActivePlan();
+      else showToast("Không tìm thấy lịch phù hợp để đăng ký.", "warn");
+    });
+  $("btnAutoWatch").onclick = () =>
+    withButtonLoading($("btnAutoWatch"), "⏳ Đang bật Auto-Watch...", async () => {
+      const raw = ($("inputWatchCodes")?.value || "").trim();
+      const typedCodes = raw
+        ? raw.split(/[,;\s]+/).map((s) => s.trim().toUpperCase()).filter(Boolean)
+        : [...state.selectedCourseCodes];
+      if (!typedCodes.length) {
+        showToast("Hãy nhập mã môn (vd: 306102, 602021) hoặc tích chọn môn trước!", "warn");
+        return;
+      }
       const runner = await api("/api/autoreg/watch", {
         method: "POST",
         body: JSON.stringify({
@@ -887,10 +931,7 @@ async function init() {
       });
       renderRunnerState(runner);
       showToast(`Đã bật Tự canh mở cổng (Auto-Watch) cho ${typedCodes.length} môn!`, "success");
-    } catch (err) {
-      showToast(err.message, "error");
-    }
-  };
+    });
   $("btnStartAutoReg").onclick = () => startAutoRegForActivePlan();
   $("btnStopAutoReg").onclick = async () => {
     const runner = await api("/api/autoreg/stop", { method: "POST", body: "{}" });
@@ -987,7 +1028,8 @@ async function init() {
     }
   };
 
-  $("btnRefreshNews").onclick = () => loadNews();
+  $("btnRefreshNews").onclick = () =>
+    withButtonLoading($("btnRefreshNews"), "⏳ Đang cập nhật...", () => loadNews(true));
 
   $("btnCancelVerify").onclick = () => {
     $("verifyModal").classList.add("hidden");

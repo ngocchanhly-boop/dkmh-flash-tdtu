@@ -1366,7 +1366,7 @@ def parse_tdtu_news_html(html: str, base_url: str, source_label: str) -> List[Di
     return items[:25]
 
 
-def fetch_tdtu_announcements(live_adapter: Optional[TDTULiveAdapter] = None) -> Dict:
+def fetch_tdtu_announcements(live_adapter: Optional[TDTULiveAdapter] = None, force_refresh: bool = False) -> Dict:
     """Fetch latest announcements directly from the authenticated student's stdportal.tdtu.edu.vn account."""
     if not live_adapter or not live_adapter.get_profile():
         return {
@@ -1383,16 +1383,16 @@ def fetch_tdtu_announcements(live_adapter: Optional[TDTULiveAdapter] = None) -> 
 
         errors: List[str] = []
         items: List[Dict] = []
-        portal_html = ""
+        portal_html = live_adapter._stdportal_html or ""
         thongbao_url: Optional[str] = None
 
-        # Step 1: Refresh authenticated stdportal dashboard to get the newest notices & Thông báo link
-        try:
-            _, portal_html = live_adapter._fetch_text(home_url, method="GET")
-            live_adapter._stdportal_html = portal_html
-        except Exception as exc:
-            portal_html = live_adapter._stdportal_html
-            errors.append(f"Không thể làm mới trang chủ stdportal: {exc}")
+        # Step 1: Reuse cached stdportal dashboard right after login; re-fetch when user clicks Refresh
+        if force_refresh or not portal_html:
+            try:
+                _, portal_html = live_adapter._fetch_text(home_url, method="GET")
+                live_adapter._stdportal_html = portal_html
+            except Exception as exc:
+                errors.append(f"Không thể làm mới trang chủ stdportal: {exc}")
 
         if portal_html:
             thongbao_url = find_thongbao_url(portal_html, base_url=base_url)

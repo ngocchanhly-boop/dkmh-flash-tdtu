@@ -310,7 +310,8 @@ def make_handler(
                     return
 
                 if path == "/api/news":
-                    news = fetch_tdtu_announcements(state.live)
+                    force_refresh = params.get("refresh", ["0"])[0] in ("1", "true", "yes")
+                    news = fetch_tdtu_announcements(state.live, force_refresh=force_refresh)
                     self._send_json(news, sid=sid, is_new=is_new)
                     return
 
