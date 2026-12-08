@@ -121,18 +121,24 @@
         <div class="section-head">
           <div>
             <h3>📋 Bảng Đăng ký Môn học Trực tiếp (Quét chuẩn giao diện TDTU)</h3>
-            <p id="liveTableMeta" class="muted small">Hiển thị đúng 100% các lớp, sĩ số SL/Tối đa, lịch học và trạng thái tick từ cổng ĐKMH TDTU.</p>
+            <p id="liveTableMeta" class="muted small">Tự động đồng bộ thời gian thực mỗi 10 giây — tự ẩn các lớp hết chỗ &amp; xóa môn khi đợt ĐKMH hết hạn.</p>
           </div>
           <div style="display:flex; gap:8px; flex-wrap:wrap; align-items:center;">
+            <span id="liveRealtimeBadge" class="pill pill-green">🟢 Realtime 10s</span>
             <span id="liveTableCountBadge" class="pill pill-gray">0 nhóm lớp</span>
-            <button type="button" id="btnLiveTableRescan" class="btn btn-primary btn-sm">↻ Quét lại web TDTU ngay</button>
+            <button type="button" id="btnToggleRealtime" class="btn btn-secondary btn-sm">⏸ Tạm dừng</button>
+            <button type="button" id="btnLiveTableRescan" class="btn btn-primary btn-sm">↻ Quét ngay</button>
           </div>
         </div>
 
         <div class="tdtu-table-toolbar">
           <input id="liveTableSearch" type="search" class="search-input" placeholder="Lọc nhanh theo Mã MH (VD: L00049, L00052), tên môn, nhóm, Thứ..." />
           <div class="tdtu-filter-pills">
-            <button type="button" class="preset-btn active" data-live-filter="all" id="btnFilterAll">Tất cả</button>
+            <label class="preset-btn" style="display:inline-flex; align-items:center; gap:5px; cursor:pointer;">
+              <input type="checkbox" id="chkHideFullRows" checked />
+              <span>Ẩn lớp hết chỗ</span>
+            </label>
+            <button type="button" class="preset-btn active" data-live-filter="all" id="btnFilterAll">Tất cả khả dụng</button>
             <button type="button" class="preset-btn" data-live-filter="open" id="btnFilterOpen">🟢 Còn chỗ</button>
             <button type="button" class="preset-btn" data-live-filter="checked" id="btnFilterChecked">✅ Đã đăng ký</button>
           </div>

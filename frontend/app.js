@@ -20,6 +20,11 @@ const state = {
   allowedDays: new Set([2, 3, 4, 5, 6]),
   liveTableFilter: "all",
   liveTickedSections: new Set(),
+  hideFullRows: true,
+  realtimeEnabled: true,
+  realtimeTimer: null,
+  realtimeBusy: false,
+  lastSyncedAt: "",
   eventSource: null,
 };
 
@@ -262,13 +267,17 @@ function renderCourses() {
   list.innerHTML = "";
 
   const registeredCodes = new Set(state.registered.map((r) => r.course_code));
-  const filtered = state.courses.filter(
-    (c) =>
+  const filtered = state.courses.filter((c) => {
+    if (state.hideFullRows && c.open_sections === 0 && !registeredCodes.has(c.code) && !state.selectedCourseCodes.has(c.code)) {
+      return false;
+    }
+    return (
       !q ||
       c.code.toLowerCase().includes(q) ||
       c.name.toLowerCase().includes(q) ||
       c.faculty.toLowerCase().includes(q)
-  );
+    );
+  });
 
   // Only count selected courses that actually exist in the current mode's catalog
   const availableCodes = new Set(state.courses.map((c) => c.code));
@@ -306,7 +315,11 @@ function renderCourses() {
     }
     list.innerHTML =
       state.mode === "live"
-        ? `<div class="log-empty">Hiện cổng TDTU đang ngoài đợt mở ĐKMH nên chưa có danh sách lớp mở. Khi trường mở đợt, các môn sẽ tự động hiện tại đây.</div>`
+        ? `<div class="log-empty">${
+            state.courses.length
+              ? "Tất cả các môn hiện đang hết chỗ (đang bật 'Ẩn lớp hết chỗ'). Bỏ tick 'Ẩn lớp hết chỗ' ở bảng trên nếu muốn chọn để Auto-Sniper săn chỗ."
+              : "Hiện cổng TDTU đang ngoài đợt mở ĐKMH hoặc đã hết hạn nên không có môn đang mở."
+          }</div>`
         : `<div class="log-empty">Không tìm thấy môn học phù hợp.</div>`;
     updateStats();
     return;
@@ -323,7 +336,9 @@ function renderCourses() {
         <div class="course-title">${escapeHtml(c.code)} — ${escapeHtml(c.name)}</div>
         <div class="course-meta">
           ${c.credits > 0 ? `<span>${c.credits} TC</span><span>•</span>` : ""}
-          <span>${c.open_sections}/${c.total_sections} nhóm còn chỗ</span>
+          <span style="${c.open_sections === 0 ? "color:#dc2626;font-weight:700;" : "color:#15803d;font-weight:600;"}">${
+            c.open_sections === 0 ? `🔴 Hết chỗ (0/${c.total_sections})` : `${c.open_sections}/${c.total_sections} nhóm còn chỗ`
+          }</span>
           ${c.has_lab ? "<span>• Có Thực hành</span>" : ""}
           ${isReg ? '<span style="color:#15803d;font-weight:700">• Đã ĐK</span>' : ""}
         </div>
@@ -381,10 +396,20 @@ function renderLiveTdtuTable() {
     }
   }
 
+  let hiddenFullCount = 0;
   const filtered = allRows.filter((sec) => {
     const isEnrolled = sec.is_checked || regIds.has(sec.section_id);
-    if (state.liveTableFilter === "open" && sec.is_full) return false;
-    if (state.liveTableFilter === "checked" && !isEnrolled) return false;
+    if (state.liveTableFilter === "checked") {
+      if (!isEnrolled) return false;
+    } else if (state.liveTableFilter === "open") {
+      if (sec.is_full) {
+        hiddenFullCount++;
+        return false;
+      }
+    } else if (state.hideFullRows && sec.is_full && !isEnrolled) {
+      hiddenFullCount++;
+      return false;
+    }
     if (!q) return true;
     const grp = sec.lab_id ? `${sec.group_id}.${sec.lab_id}` : sec.group_id;
     const hay = `${sec.course_code} ${sec.course_name} ${grp} ${sec.raw_schedule || ""} ${(sec.slots || [])
@@ -394,7 +419,10 @@ function renderLiveTdtuTable() {
   });
 
   if ($("liveTableCountBadge")) {
-    $("liveTableCountBadge").textContent = `${filtered.length}/${allRows.length} nhóm lớp`;
+    $("liveTableCountBadge").textContent =
+      hiddenFullCount > 0
+        ? `${filtered.length} khả dụng (đã ẩn ${hiddenFullCount} lớp hết chỗ)`
+        : `${filtered.length}/${allRows.length} nhóm lớp`;
   }
   if ($("liveTickCount")) {
     $("liveTickCount").textContent = String(state.liveTickedSections.size);
@@ -780,19 +808,71 @@ function connectSSE() {
   state.eventSource = es;
 }
 
-async function refreshPortalData(clearWarnings = true) {
+function updateRealtimeBadge() {
+  const badge = $("liveRealtimeBadge");
+  const btn = $("btnToggleRealtime");
+  if (badge) {
+    const ts = state.lastSyncedAt ? ` • ${state.lastSyncedAt}` : "";
+    if (state.mode !== "live") {
+      badge.textContent = `🧪 Mô phỏng${ts}`;
+      badge.className = "pill pill-gray";
+    } else if (state.realtimeEnabled) {
+      badge.textContent = `🟢 Realtime 10s${ts}`;
+      badge.className = "pill pill-green";
+    } else {
+      badge.textContent = `⏸ Đã tạm dừng${ts}`;
+      badge.className = "pill pill-warn";
+    }
+  }
+  if (btn) {
+    btn.textContent = state.realtimeEnabled ? "⏸ Tạm dừng" : "▶ Bật Realtime";
+  }
+}
+
+function stopRealtimeSync() {
+  if (state.realtimeTimer) {
+    clearInterval(state.realtimeTimer);
+    state.realtimeTimer = null;
+  }
+  updateRealtimeBadge();
+}
+
+function startRealtimeSync() {
+  stopRealtimeSync();
+  if (!state.authenticated || state.mode !== "live" || !state.realtimeEnabled) return;
+  state.realtimeTimer = setInterval(async () => {
+    if (!state.authenticated || state.mode !== "live" || !state.realtimeEnabled) {
+      stopRealtimeSync();
+      return;
+    }
+    if (document.hidden || state.realtimeBusy) return;
+    state.realtimeBusy = true;
+    try {
+      await refreshPortalData(false, true);
+    } finally {
+      state.realtimeBusy = false;
+    }
+  }, 10000);
+  updateRealtimeBadge();
+}
+
+async function refreshPortalData(clearWarnings = true, forceRefresh = false) {
   try {
-    const [coursesData, regData] = await Promise.all([api("/api/courses"), api("/api/registered")]);
+    const coursesPath = forceRefresh ? "/api/courses?refresh=1" : "/api/courses";
+    const [coursesData, regData] = await Promise.all([api(coursesPath), api("/api/registered")]);
     state.courses = coursesData.courses || [];
     state.registered = regData.registered || [];
     state.studyPlan = [];
+    state.lastSyncedAt = coursesData.synced_at || new Date().toLocaleTimeString("vi-VN");
     if (clearWarnings) $("planWarnings").classList.add("hidden");
     renderCourses();
     renderLiveTdtuTable();
     renderRegistered();
     renderTimetable();
+    updateRealtimeBadge();
   } catch (err) {
     state.courses = [];
+    state.lastSyncedAt = new Date().toLocaleTimeString("vi-VN");
     if (state.mode === "live") {
       try {
         const sp = await api("/api/study-plan");
@@ -801,8 +881,12 @@ async function refreshPortalData(clearWarnings = true) {
         state.studyPlan = [];
       }
       renderCourses();
+      if (err.message && (err.message.includes("HẾT HẠN") || err.message.includes("NGOÀI đợt"))) {
+        showLiveTableBanner(err.message, "warn");
+      }
     }
     renderLiveTdtuTable();
+    updateRealtimeBadge();
     const warn = $("planWarnings");
     warn.textContent = err.message;
     warn.classList.remove("hidden");
@@ -918,12 +1002,15 @@ async function switchMode(newMode) {
     state.plans = [];
     state.studyPlan = [];
     state.selectedCourseCodes.clear();
+    stopRealtimeSync();
     renderAuthViews();
     renderCourses();
+    renderLiveTdtuTable();
     renderRegistered();
     renderTimetable();
     if (state.authenticated) {
-      await refreshPortalData();
+      await refreshPortalData(true, true);
+      startRealtimeSync();
       loadNews();
     }
   } catch (err) {
@@ -962,7 +1049,8 @@ async function handleLogin(mssv, password, cookie, ssoUrl = "") {
         : "Đã vào Chế độ Mô phỏng TDTU!",
       "success"
     );
-    await refreshPortalData();
+    await refreshPortalData(true, true);
+    startRealtimeSync();
     loadNews();
     if (state.mode === "sandbox") {
       await runOptimize();
@@ -1118,11 +1206,14 @@ async function init() {
   };
 
   $("btnLogout").onclick = async () => {
+    stopRealtimeSync();
     await api("/api/logout", { method: "POST", body: "{}" });
     state.authenticated = false;
     state.profile = null;
     state.plans = [];
     state.studyPlan = [];
+    state.courses = [];
+    state.registered = [];
     renderAuthViews();
   };
 
@@ -1131,6 +1222,26 @@ async function init() {
   // TDTU Exact Live Registration Table handlers
   if ($("liveTableSearch")) {
     $("liveTableSearch").oninput = () => renderLiveTdtuTable();
+  }
+  if ($("chkHideFullRows")) {
+    state.hideFullRows = $("chkHideFullRows").checked;
+    $("chkHideFullRows").onchange = () => {
+      state.hideFullRows = $("chkHideFullRows").checked;
+      renderLiveTdtuTable();
+      renderCourses();
+    };
+  }
+  if ($("btnToggleRealtime")) {
+    $("btnToggleRealtime").onclick = () => {
+      state.realtimeEnabled = !state.realtimeEnabled;
+      if (state.realtimeEnabled) {
+        startRealtimeSync();
+        showToast("🟢 Đã BẬT tự động cập nhật thời gian thực mỗi 10 giây!", "success");
+      } else {
+        stopRealtimeSync();
+        showToast("⏸ Đã tạm dừng tự động quét thời gian thực.", "info");
+      }
+    };
   }
   const setLiveFilter = (mode) => {
     state.liveTableFilter = mode;
@@ -1145,9 +1256,9 @@ async function init() {
   if ($("btnFilterChecked")) $("btnFilterChecked").onclick = () => setLiveFilter("checked");
   if ($("btnLiveTableRescan")) {
     $("btnLiveTableRescan").onclick = () =>
-      withButtonLoading($("btnLiveTableRescan"), "⏳ Đang quét web TDTU...", async () => {
-        await refreshPortalData(true);
-        showToast(`Đã quét mới ${state.courses.length} môn học từ cổng TDTU!`, "success");
+      withButtonLoading($("btnLiveTableRescan"), "⏳ Đang quét...", async () => {
+        await refreshPortalData(true, true);
+        showToast(`Đã quét mới ${state.courses.length} môn học từ cổng TDTU (${state.lastSyncedAt})!`, "success");
       });
   }
   if ($("btnLiveTableClearTicks")) {
@@ -1381,6 +1492,10 @@ async function init() {
       alert(err.message);
     }
   };
+
+  if (state.authenticated) {
+    startRealtimeSync();
+  }
 }
 
 init();

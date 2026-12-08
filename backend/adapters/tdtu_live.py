@@ -947,28 +947,49 @@ class TDTULiveAdapter(PortalAdapter):
         stripped = html.lstrip()
         if stripped.startswith("{") or stripped.startswith("["):
             data = json.loads(html)
-            res = {"is_json": True, "courses": self._parse_courses(data)}
+            res = {"is_json": True, "courses": self._parse_courses(data), "portal_closed": False}
             self._dky_cache = res
             self._dky_cache_ts = time.monotonic()
             return res
         parsed = parse_tdtu_dky_page_html(html)
         parsed["is_json"] = False
         parsed["url"] = url
+        low_html = (html or "").lower()
+        closed_phrases = (
+            "ngoài thời gian đăng ký",
+            "hết hạn đăng ký",
+            "đã kết thúc đợt",
+            "chưa đến thời gian đăng ký",
+            "không trong thời gian đăng ký",
+            "đóng cổng đăng ký",
+        )
+        portal_closed = (len(parsed.get("courses", [])) == 0) and (
+            any(p in low_html for p in closed_phrases) or not parsed.get("register_btn")
+        )
+        parsed["portal_closed"] = portal_closed
+        if portal_closed:
+            self._portal_meta["registration_open"] = False
+        elif parsed.get("courses"):
+            self._portal_meta["registration_open"] = True
         self._dky_cache = parsed
         self._dky_cache_ts = time.monotonic()
         return parsed
 
-    def list_courses(self, query: str = "") -> List[Course]:
+    def list_courses(self, query: str = "", force: bool = False) -> List[Course]:
         with self._lock:
             if not self._profile:
                 return []
-            if self._portal_meta and not self._portal_meta.get("registration_open", True):
+            if not force and self._portal_meta and not self._portal_meta.get("registration_open", True):
                 raise RuntimeError(
                     "Đã kết nối thành công cổng dkmh.tdtu.edu.vn, nhưng hiện tại TDTU đang NGOÀI đợt mở Đăng ký môn học "
-                    "(thanh menu chỉ hiển thị Trang chủ và Thông tin). Khi trường mở đợt ĐKMH, danh sách môn sẽ tự động hiện tại đây."
+                    "(đã hết hạn hoặc chưa mở đợt). Khi trường mở đợt ĐKMH, danh sách môn sẽ tự động hiện tại đây."
                 )
             try:
-                dky = self._fetch_dky_state()
+                dky = self._fetch_dky_state(force=force)
+                if dky.get("portal_closed"):
+                    raise RuntimeError(
+                        "⛔ Đợt ĐKMH trên cổng dkmh.tdtu.edu.vn hiện đã HẾT HẠN hoặc đóng cổng (0 lớp đang mở)."
+                    )
                 courses = dky.get("courses", [])
                 q = (query or "").strip().lower()
                 if q:

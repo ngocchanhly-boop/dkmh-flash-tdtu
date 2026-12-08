@@ -283,8 +283,19 @@ def make_handler(
 
                 if path == "/api/courses":
                     query = params.get("q", [""])[0]
-                    courses = state.adapter.list_courses(query)
-                    self._send_json({"courses": [c.to_dict() for c in courses]}, sid=sid, is_new=is_new)
+                    force = params.get("refresh", ["0"])[0] in ("1", "true", "yes")
+                    if state.active_mode == "live":
+                        courses = state.live.list_courses(query, force=force)
+                    else:
+                        courses = state.adapter.list_courses(query)
+                    self._send_json(
+                        {
+                            "courses": [c.to_dict() for c in courses],
+                            "synced_at": time.strftime("%H:%M:%S"),
+                        },
+                        sid=sid,
+                        is_new=is_new,
+                    )
                     return
 
                 if path == "/api/registered":
