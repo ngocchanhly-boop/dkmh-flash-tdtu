@@ -551,12 +551,18 @@ def parse_tdtu_dky_page_html(html: str) -> Dict:
 
     register_btn = None
     drop_btn = None
+    confirm_btn = None
     for bname, bval in p.submit_buttons:
         low_v = bval.lower()
+        low_n = bname.lower()
         if "hủy" in low_v and "đầy" not in low_v:
             drop_btn = (bname, bval)
         elif "đăng ký" in low_v and "hủy" not in low_v:
             register_btn = (bname, bval)
+        elif any(tok in low_v for tok in ("xác nhận", "đồng ý", "lưu", "chấp nhận", "tiếp tục")) or any(
+            tok in low_n for tok in ("confirm", "xacnhan", "dongy", "btnok", "btnsave")
+        ):
+            confirm_btn = (bname, bval)
 
     captcha_scan = detect_captcha_challenge("", html)
     return {
@@ -567,12 +573,34 @@ def parse_tdtu_dky_page_html(html: str) -> Dict:
         "hidden_inputs": p.hidden_inputs,
         "register_btn": register_btn,
         "drop_btn": drop_btn,
+        "confirm_btn": confirm_btn,
         "captcha_field": p.captcha_field,
         "captcha_img_src": p.captcha_img_src,
         "captcha_detected": bool(p.captcha_field or captcha_scan["detected"]),
         "captcha_summary": captcha_scan["summary"] or ("Mã CAPTCHA hình ảnh" if p.captcha_field else ""),
         "password_confirm_field": p.password_confirm_field,
     }
+
+
+def extract_tdtu_alert_message(html: str) -> str:
+    """Extract Vietnamese alert/notification text from TDTU WebForms response HTML (JS alert or message span)."""
+    text = html or ""
+    # 1. JS alert('...') or alert("...")
+    m = re.search(r"alert\(\s*['\"]([^'\"]{4,300})['\"]\s*\)", text, re.IGNORECASE)
+    if m:
+        return m.group(1).replace("\\n", " ").strip()
+    # 2. Common ASP.NET message spans (lblThongBao, lblMsg, lblError, div alert)
+    m2 = re.search(
+        r"<(?:span|div|p)[^>]*id=['\"][^'\"]*(?:thongbao|msg|error|warning|ketqua)[^'\"]*['\"][^>]*>(.*?)</(?:span|div|p)>",
+        text,
+        re.IGNORECASE | re.DOTALL,
+    )
+    if m2:
+        cleaned = re.sub(r"<[^>]+>", " ", m2.group(1))
+        cleaned = " ".join(cleaned.split()).strip()
+        if cleaned:
+            return cleaned[:260]
+    return ""
 
 
 def parse_stdportal_login_token(html: str) -> str:
@@ -1235,24 +1263,210 @@ class TDTULiveAdapter(PortalAdapter):
                     extra_headers={"Referer": dky["url"]},
                 )
                 after = parse_tdtu_dky_page_html(resp_html)
-                if after.get("courses"):
+
+                # Auto-confirm 2-step confirmation screen (e.g. 'Xác nhận' / 'Đồng ý' / 'Lưu') when NO CAPTCHA is required
+                if after.get("confirm_btn") and not after.get("captcha_detected") and section_id not in after.get("checked_section_ids", []):
+                    confirm_form: Dict[str, str] = dict(after.get("hidden_inputs", {}))
+                    for pcb in after.get("page_checkboxes", []):
+                        confirm_form[pcb["name"]] = pcb["value"]
+                    if after.get("password_confirm_field") and resolved_password:
+                        confirm_form[after["password_confirm_field"]] = resolved_password
+                    cbtn = after["confirm_btn"]
+                    confirm_form[cbtn[0]] = cbtn[1]
+                    _, resp_html = self._fetch_text(
+                        dky["url"],
+                        method="POST",
+                        form_data=confirm_form,
+                        extra_headers={"Referer": dky["url"]},
+                    )
+                    after = parse_tdtu_dky_page_html(resp_html)
+
+                # If response page didn't render the course table, force-verify live state from go=dky
+                if not after.get("courses"):
+                    after = self._fetch_dky_state(force=True)
+                else:
                     after["is_json"] = False
                     after["url"] = dky["url"]
                     self._dky_cache = after
                     self._dky_cache_ts = time.monotonic()
+
                 if section_id in after.get("checked_section_ids", []):
                     return RegistrationResult(True, "OK", f"Đăng ký thành công lớp {section_id} trên dkmh.tdtu.edu.vn!", target_sec)
 
-                low_resp = resp_html.lower()
+                portal_alert = extract_tdtu_alert_message(resp_html)
+                low_resp = (portal_alert + " " + resp_html).lower()
                 if "captcha" in low_resp or "mã bảo mật" in low_resp or "mã xác nhận" in low_resp:
-                    return RegistrationResult(False, "ERROR", "Mã CAPTCHA không chính xác, vui lòng thử lại.", target_sec)
+                    return RegistrationResult(False, "ERROR", portal_alert or "Mã CAPTCHA không chính xác, vui lòng thử lại.", target_sec)
                 if "đầy" in low_resp or "hết chỗ" in low_resp:
-                    return RegistrationResult(False, "FULL", f"Lớp {section_id} vừa hết chỗ trên cổng TDTU.", target_sec)
+                    return RegistrationResult(False, "FULL", portal_alert or f"Lớp {section_id} vừa hết chỗ trên cổng TDTU.", target_sec)
                 if "trùng" in low_resp:
-                    return RegistrationResult(False, "CONFLICT", f"Cổng TDTU báo trùng môn hoặc trùng lịch cho lớp {section_id}.", target_sec)
-                return RegistrationResult(False, "ERROR", f"Cổng TDTU chưa xác nhận đăng ký lớp {section_id}.", target_sec)
+                    return RegistrationResult(False, "CONFLICT", portal_alert or f"Cổng TDTU báo trùng môn hoặc trùng lịch cho lớp {section_id}.", target_sec)
+                return RegistrationResult(
+                    False,
+                    "ERROR",
+                    portal_alert or f"Cổng TDTU chưa xác nhận đăng ký lớp {section_id}.",
+                    target_sec,
+                )
             except Exception as exc:
                 return RegistrationResult(False, "ERROR", f"Lỗi gửi lệnh đăng ký tới TDTU Live: {exc}")
+
+    def register_batch(self, section_ids: List[str], verification: Optional[Dict] = None) -> Dict:
+        """Scan full live TDTU dky page, submit all requested sections atomically in ONE POST, auto-confirm, and verify."""
+        with self._lock:
+            if not self._profile:
+                return {"success": False, "registered": [], "failed": [{"section_id": s, "message": "Chưa đăng nhập TDTU Live."} for s in section_ids], "message": "Chưa đăng nhập TDTU Live."}
+            if not section_ids:
+                return {"success": False, "registered": [], "failed": [], "message": "Chưa chọn nhóm lớp nào."}
+            try:
+                dky = self._fetch_dky_state(force=True)
+                if dky.get("is_json"):
+                    reg_ok: List[str] = []
+                    failed_list: List[Dict] = []
+                    for sid in section_ids:
+                        r = self.register_section(sid, verification=verification)
+                        if r.success:
+                            reg_ok.append(sid)
+                        else:
+                            failed_list.append({"section_id": sid, "code": r.code, "message": r.message})
+                    return {"success": len(reg_ok) == len(section_ids), "registered": reg_ok, "failed": failed_list, "message": f"Đăng ký thành công {len(reg_ok)}/{len(section_ids)} nhóm."}
+
+                cb_map = dky.get("checkbox_map", {})
+                sec_lookup: Dict[str, Section] = {}
+                for c in dky.get("courses", []):
+                    for s in c.sections:
+                        sec_lookup[s.section_id] = s
+
+                already_checked = set(dky.get("checked_section_ids", []))
+                to_submit: List[str] = []
+                reg_ok = []
+                failed_list = []
+
+                for sid in section_ids:
+                    if sid in already_checked:
+                        reg_ok.append(sid)
+                    elif sid not in cb_map:
+                        failed_list.append({"section_id": sid, "code": "NOT_FOUND", "message": "Không còn trên cổng TDTU (đã đóng/hết hạn)."})
+                    elif sid in sec_lookup and sec_lookup[sid].is_full:
+                        s = sec_lookup[sid]
+                        failed_list.append({"section_id": sid, "code": "FULL", "message": f"Đã hết chỗ ({s.enrolled}/{s.capacity})."})
+                    else:
+                        to_submit.append(sid)
+
+                if not to_submit:
+                    return {
+                        "success": len(reg_ok) > 0 and not failed_list,
+                        "registered": reg_ok,
+                        "failed": failed_list,
+                        "message": f"Đã có {len(reg_ok)} nhóm đăng ký sẵn; {len(failed_list)} nhóm không khả dụng.",
+                    }
+
+                needs_captcha = bool(dky.get("captcha_field") or dky.get("captcha_detected"))
+                needs_password = bool(dky.get("password_confirm_field"))
+                ver = verification or {}
+                resolved_password = str(ver.get("confirm_password", "")) or self._session_password
+                missing_captcha = needs_captcha and not str(ver.get("captcha_text", "")).strip()
+                missing_password = needs_password and not resolved_password.strip()
+
+                if missing_captcha or missing_password:
+                    captcha_data_uri = ""
+                    if missing_captcha and dky.get("captcha_img_src"):
+                        try:
+                            captcha_data_uri = self._fetch_image_data_uri(dky["captcha_img_src"], dky["url"])
+                        except Exception:
+                            captcha_data_uri = ""
+                    cap_label = dky.get("captcha_summary") or "CAPTCHA"
+                    return {
+                        "success": False,
+                        "needs_verification": True,
+                        "challenge": {
+                            "section_id": to_submit[0],
+                            "needs_captcha": missing_captcha,
+                            "captcha_type": cap_label,
+                            "captcha_image": captcha_data_uri,
+                            "portal_url": dky.get("url", ""),
+                            "needs_password": missing_password,
+                        },
+                        "registered": reg_ok,
+                        "failed": failed_list,
+                        "message": f"Cổng TDTU yêu cầu xác minh {cap_label} trước khi đăng ký.",
+                    }
+
+                form_data: Dict[str, str] = dict(dky.get("hidden_inputs", {}))
+                for pcb in dky.get("page_checkboxes", []):
+                    form_data[pcb["name"]] = pcb["value"]
+                for sid in already_checked:
+                    cb = cb_map.get(sid)
+                    if cb:
+                        form_data[cb["name"]] = cb["value"]
+                for sid in to_submit:
+                    cb = cb_map[sid]
+                    form_data[cb["name"]] = cb["value"]
+                if dky.get("captcha_field"):
+                    form_data[dky["captcha_field"]] = str(ver.get("captcha_text", "")).strip()
+                if dky.get("password_confirm_field"):
+                    form_data[dky["password_confirm_field"]] = resolved_password
+                reg_btn = dky.get("register_btn")
+                if reg_btn:
+                    form_data[reg_btn[0]] = reg_btn[1]
+
+                _, resp_html = self._fetch_text(
+                    dky["url"],
+                    method="POST",
+                    form_data=form_data,
+                    extra_headers={"Referer": dky["url"]},
+                )
+                after = parse_tdtu_dky_page_html(resp_html)
+
+                # Auto-confirm 2-step confirmation screen when NO CAPTCHA is present
+                if after.get("confirm_btn") and not after.get("captcha_detected"):
+                    confirm_form: Dict[str, str] = dict(after.get("hidden_inputs", {}))
+                    for pcb in after.get("page_checkboxes", []):
+                        confirm_form[pcb["name"]] = pcb["value"]
+                    if after.get("password_confirm_field") and resolved_password:
+                        confirm_form[after["password_confirm_field"]] = resolved_password
+                    cbtn = after["confirm_btn"]
+                    confirm_form[cbtn[0]] = cbtn[1]
+                    _, resp_html = self._fetch_text(
+                        dky["url"],
+                        method="POST",
+                        form_data=confirm_form,
+                        extra_headers={"Referer": dky["url"]},
+                    )
+                    after = parse_tdtu_dky_page_html(resp_html)
+
+                if not after.get("courses"):
+                    after = self._fetch_dky_state(force=True)
+                else:
+                    after["is_json"] = False
+                    after["url"] = dky["url"]
+                    self._dky_cache = after
+                    self._dky_cache_ts = time.monotonic()
+
+                now_checked = set(after.get("checked_section_ids", []))
+                portal_alert = extract_tdtu_alert_message(resp_html)
+                for sid in to_submit:
+                    if sid in now_checked:
+                        reg_ok.append(sid)
+                    else:
+                        failed_list.append({
+                            "section_id": sid,
+                            "code": "REJECTED",
+                            "message": portal_alert or "Cổng TDTU chưa xác nhận (có thể trùng môn/lịch hoặc vừa hết chỗ).",
+                        })
+
+                return {
+                    "success": len(failed_list) == 0 and len(reg_ok) > 0,
+                    "registered": reg_ok,
+                    "failed": failed_list,
+                    "portal_alert": portal_alert,
+                    "message": (
+                        f"Đăng ký & xác nhận thành công {len(reg_ok)}/{len(section_ids)} nhóm trên cổng TDTU!"
+                        if not failed_list
+                        else f"Thành công {len(reg_ok)}/{len(section_ids)} nhóm. {portal_alert or ''}".strip()
+                    ),
+                }
+            except Exception as exc:
+                return {"success": False, "registered": [], "failed": [{"section_id": s, "message": str(exc)} for s in section_ids], "message": f"Lỗi gửi lệnh đăng ký: {exc}"}
 
     def drop_section(self, section_id: str) -> RegistrationResult:
         with self._lock:

@@ -319,6 +319,62 @@ class TestTDTULiveParser(unittest.TestCase):
         self.assertIn("000000-N07", parsed["checked_section_ids"])
         self.assertIn("KHSH01-N37", parsed["checked_section_ids"])
 
+    def test_register_batch_auto_confirms_two_step_and_agreement_checkbox(self):
+        from backend.adapters.tdtu_live import TDTULiveAdapter
+        from backend.models import StudentProfile
+
+        adapter = TDTULiveAdapter()
+        adapter._profile = StudentProfile("626H0057", "Test", "CNSH", "HK2", "live")
+        adapter._portal_meta = {"registration_open": True, "menus": {"register": "default.aspx?go=dky"}}
+
+        page_before = """
+        <form method="post" action="default.aspx?go=dky">
+          <input type="hidden" name="__VIEWSTATE" value="VS_STEP1" />
+          <input type="checkbox" name="ctl00$chkDaDocLuuY" value="on" />
+          <input type="submit" name="ctl00$btnDangKy" value="Đăng ký" />
+          <table>
+            <tr>
+              <td><input type="checkbox" name="chk_D01204_03" value="1" /></td>
+              <td><input type="checkbox" name="wl_D01204_03" value="1" /></td>
+              <td>D01204</td><td>GDTC 2 - Bóng rổ</td><td>03</td><td>15/40</td><td>0</td>
+              <td>123-------------, Thứ 3, Phòng SAN1, -23456-</td>
+            </tr>
+          </table>
+        </form>
+        """
+        confirm_page = """
+        <form method="post" action="default.aspx?go=dky">
+          <input type="hidden" name="__VIEWSTATE" value="VS_CONFIRM" />
+          <input type="submit" name="ctl00$btnXacNhan" value="Xác nhận" />
+        </form>
+        """
+        page_after = page_before.replace(
+            'name="chk_D01204_03" value="1" />',
+            'name="chk_D01204_03" value="1" checked="checked" />',
+        )
+        calls = []
+
+        def fake_fetch(url, method="GET", form_data=None, extra_headers=None):
+            calls.append((method, dict(form_data or {})))
+            if method == "GET":
+                return 200, page_before
+            if "ctl00$btnDangKy" in (form_data or {}):
+                return 200, confirm_page
+            if "ctl00$btnXacNhan" in (form_data or {}):
+                return 200, page_after
+            return 200, page_before
+
+        adapter._fetch_text = fake_fetch  # type: ignore[method-assign]
+        res = adapter.register_batch(["D01204-N03"])
+        self.assertTrue(res["success"])
+        self.assertEqual(res["registered"], ["D01204-N03"])
+        # Verify step 1 included agreement checkbox + target checkbox + Đăng ký, and step 2 auto-submitted Xác nhận
+        post_calls = [f for m, f in calls if m == "POST"]
+        self.assertEqual(len(post_calls), 2)
+        self.assertEqual(post_calls[0].get("ctl00$chkDaDocLuuY"), "on")
+        self.assertEqual(post_calls[0].get("chk_D01204_03"), "1")
+        self.assertEqual(post_calls[1].get("ctl00$btnXacNhan"), "Xác nhận")
+
 
 if __name__ == "__main__":
     unittest.main()

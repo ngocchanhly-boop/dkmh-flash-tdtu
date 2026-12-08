@@ -436,6 +436,41 @@ def make_handler(
                     )
                     return
 
+                if path == "/api/register-batch":
+                    raw_ids = body.get("section_ids") or []
+                    section_ids = [str(s).strip() for s in raw_ids if str(s).strip()]
+                    if not section_ids:
+                        raise ValueError("Chưa chọn nhóm lớp nào để đăng ký.")
+                    ver = body.get("verification")
+                    ver_dict = ver if isinstance(ver, dict) else None
+                    if state.active_mode == "live":
+                        out = state.live.register_batch(section_ids, verification=ver_dict)
+                    else:
+                        reg_ok = []
+                        failed = []
+                        challenge = None
+                        for s_id in section_ids:
+                            r = state.adapter.register_section(s_id, verification=ver_dict)
+                            if r.code == "VERIFICATION_REQUIRED":
+                                challenge = r.challenge
+                                break
+                            if r.success:
+                                reg_ok.append(s_id)
+                            else:
+                                failed.append({"section_id": s_id, "code": r.code, "message": r.message})
+                        out = {
+                            "success": len(failed) == 0 and len(reg_ok) > 0 and challenge is None,
+                            "needs_verification": challenge is not None,
+                            "challenge": challenge,
+                            "registered": reg_ok,
+                            "failed": failed,
+                            "message": f"Đăng ký thành công {len(reg_ok)}/{len(section_ids)} nhóm!"
+                            if not failed and challenge is None
+                            else (f"Cần xác minh CAPTCHA." if challenge else f"Thành công {len(reg_ok)}/{len(section_ids)} nhóm."),
+                        }
+                    self._send_json(out, status=200, sid=sid, is_new=is_new)
+                    return
+
                 if path == "/api/drop":
                     section_id = str(body.get("section_id", "")).strip()
                     if not section_id:
