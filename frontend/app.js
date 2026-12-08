@@ -149,6 +149,27 @@ function renderAuthViews() {
     $("dashboardView").classList.remove("hidden");
     $("userChip").classList.remove("hidden");
     $("userLabel").textContent = `${state.profile.mssv} • ${state.profile.semester}`;
+
+    const banner = $("connectionBanner");
+    const bText = $("connectionBannerText");
+    const bBadge = $("connectionBannerBadge");
+    if (banner && bText && bBadge) {
+      if (state.mode === "live") {
+        banner.style.background = "#f0fdf4";
+        banner.style.border = "1px solid #86efac";
+        banner.style.color = "#14532d";
+        bText.textContent = `🟢 ĐÃ KẾT NỐI THẬT CỔNG TDTU • ${state.profile.full_name} (${state.profile.mssv}) • ${state.profile.faculty} • ${state.profile.semester}`;
+        bBadge.textContent = "TDTU LIVE";
+        bBadge.className = "pill pill-green";
+      } else {
+        banner.style.background = "#eff6ff";
+        banner.style.border = "1px solid #bfdbfe";
+        banner.style.color = "#1e3a8a";
+        bText.textContent = `🔵 Đang ở Chế độ Mô phỏng TDTU (Sandbox) • ${state.profile.full_name} — Chuyển sang "TDTU Live" ở góc trên để kết nối cổng thật.`;
+        bBadge.textContent = "SANDBOX";
+        bBadge.className = "pill pill-blue";
+      }
+    }
   } else {
     $("loginView").classList.remove("hidden");
     $("dashboardView").classList.add("hidden");
@@ -655,7 +676,17 @@ async function switchMode(newMode) {
 }
 
 async function handleLogin(mssv, password, cookie, ssoUrl = "") {
-  $("loginError").classList.add("hidden");
+  const errBox = $("loginError");
+  const btn = $("btnLoginSubmit");
+  errBox.classList.add("hidden");
+  const origText = btn ? btn.textContent : "";
+  if (btn) {
+    btn.disabled = true;
+    btn.textContent =
+      state.mode === "live"
+        ? "⏳ Đang kết nối cổng TDTU (stdportal → dkmh)..."
+        : "⏳ Đang vào chế độ Mô phỏng...";
+  }
   try {
     const data = await api("/api/login", {
       method: "POST",
@@ -664,14 +695,26 @@ async function handleLogin(mssv, password, cookie, ssoUrl = "") {
     state.authenticated = true;
     state.profile = data.profile;
     renderAuthViews();
+    showToast(
+      state.mode === "live"
+        ? `🟢 Kết nối thật thành công tới cổng TDTU (${data.profile?.mssv})!`
+        : "Đã vào Chế độ Mô phỏng TDTU!",
+      "success"
+    );
     await refreshPortalData();
     loadNews();
     if (state.mode === "sandbox") {
       await runOptimize();
     }
   } catch (err) {
-    $("loginError").textContent = err.message;
-    $("loginError").classList.remove("hidden");
+    errBox.textContent = err.message || "Không thể đăng nhập. Vui lòng thử lại.";
+    errBox.classList.remove("hidden");
+    showToast(err.message || "Lỗi đăng nhập", "error");
+  } finally {
+    if (btn) {
+      btn.disabled = false;
+      btn.textContent = origText || "Đăng nhập & Kết nối cổng TDTU";
+    }
   }
 }
 
@@ -733,7 +776,30 @@ async function openLiveConfigModal() {
 async function init() {
   applyTheme(localStorage.getItem("dkmh_flash_theme") || "light");
 
-  const status = await api("/api/status");
+  // Bind critical login & mode handlers immediately (before any network await)
+  $("btnThemeToggle").onclick = () => {
+    const curr = document.documentElement.getAttribute("data-theme") === "dark" ? "dark" : "light";
+    applyTheme(curr === "dark" ? "light" : "dark");
+  };
+  $("btnModeSandbox").onclick = () => switchMode("sandbox");
+  $("btnModeLive").onclick = () => switchMode("live");
+  $("loginForm").onsubmit = (e) => {
+    e.preventDefault();
+    handleLogin(
+      $("inputMssv").value,
+      $("inputPassword").value,
+      $("inputCookie").value,
+      $("inputSsoUrl").value
+    );
+  };
+  $("btnQuickDemo").onclick = () => handleLogin("52200123", "", "");
+
+  let status = { mode: "sandbox", authenticated: false, profile: null, shifts: {}, days: {}, runner: null };
+  try {
+    status = await api("/api/status");
+  } catch (err) {
+    showToast("Đang kết nối lại máy chủ...", "warn");
+  }
   state.mode = status.mode;
   state.authenticated = status.authenticated;
   state.profile = status.profile;
@@ -750,12 +816,7 @@ async function init() {
   }
   loadNews();
 
-  // Wire event handlers
-  $("btnThemeToggle").onclick = () => {
-    const curr = document.documentElement.getAttribute("data-theme") === "dark" ? "dark" : "light";
-    applyTheme(curr === "dark" ? "light" : "dark");
-  };
-
+  // Wire remaining dashboard handlers
   $("btnPresetCnsh").onclick = () => {
     state.selectedCourseCodes = new Set(["602021", "602024", "603062", "603146", "306102"]);
     renderCourses();
@@ -788,20 +849,6 @@ async function init() {
     renderPreferenceChips();
     showToast("Đã mở lại Ca 1–Ca 4 (ưu tiên Ca 2–3).", "info");
   };
-
-  $("btnModeSandbox").onclick = () => switchMode("sandbox");
-  $("btnModeLive").onclick = () => switchMode("live");
-
-  $("loginForm").onsubmit = (e) => {
-    e.preventDefault();
-    handleLogin(
-      $("inputMssv").value,
-      $("inputPassword").value,
-      $("inputCookie").value,
-      $("inputSsoUrl").value
-    );
-  };
-  $("btnQuickDemo").onclick = () => handleLogin("52200123", "", "");
 
   $("btnLogout").onclick = async () => {
     await api("/api/logout", { method: "POST", body: "{}" });
