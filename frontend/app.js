@@ -23,28 +23,16 @@ const state = {
 
 const $ = (id) => document.getElementById(id);
 
-async function api(path, options = {}, timeoutMs = 18000) {
-  const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), timeoutMs);
-  try {
-    const res = await fetch(path, {
-      headers: { "Content-Type": "application/json" },
-      signal: controller.signal,
-      ...options,
-    });
-    const data = await res.json().catch(() => ({}));
-    if (!res.ok) {
-      throw new Error(data.error || data.message || `Lỗi máy chủ (HTTP ${res.status})`);
-    }
-    return data;
-  } catch (err) {
-    if (err.name === "AbortError") {
-      throw new Error("Kết nối máy chủ quá lâu (timeout 18 giây). Vui lòng thử lại!");
-    }
-    throw err;
-  } finally {
-    clearTimeout(timer);
+async function api(path, options = {}) {
+  const res = await fetch(path, {
+    headers: { "Content-Type": "application/json" },
+    ...options,
+  });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) {
+    throw new Error(data.error || data.message || `Lỗi máy chủ (HTTP ${res.status})`);
   }
+  return data;
 }
 
 async function withButtonLoading(btn, loadingText, fn) {
@@ -280,6 +268,14 @@ function renderCourses() {
       c.faculty.toLowerCase().includes(q)
   );
 
+  // Only count selected courses that actually exist in the current mode's catalog
+  const availableCodes = new Set(state.courses.map((c) => c.code));
+  for (const code of [...state.selectedCourseCodes]) {
+    if (!availableCodes.has(code)) {
+      state.selectedCourseCodes.delete(code);
+    }
+  }
+
   $("selectedCountBadge").textContent = `${state.selectedCourseCodes.size} môn`;
 
   if (!filtered.length) {
@@ -303,9 +299,14 @@ function renderCourses() {
         `;
         list.appendChild(div);
       }
+      updateStats();
       return;
     }
-    list.innerHTML = `<div class="log-empty">Không tìm thấy môn học phù hợp.</div>`;
+    list.innerHTML =
+      state.mode === "live"
+        ? `<div class="log-empty">Hiện cổng TDTU đang ngoài đợt mở ĐKMH nên chưa có danh sách lớp mở. Khi trường mở đợt, các môn sẽ tự động hiện tại đây.</div>`
+        : `<div class="log-empty">Không tìm thấy môn học phù hợp.</div>`;
+    updateStats();
     return;
   }
 

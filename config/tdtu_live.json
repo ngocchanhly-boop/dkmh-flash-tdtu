@@ -11,7 +11,7 @@
   "drop_path": "/default.aspx?go=dky",
   "mssv_field": "user",
   "password_field": "pass",
-  "timeout_seconds": 12,
+  "timeout_seconds": 30,
   "min_retry_interval_seconds": 2.0,
   "notes": "TDTU dùng ASP.NET WebForms tại dkmh.tdtu.edu.vn/default.aspx. Cách an toàn nhất: đăng nhập stdportal.tdtu.edu.vn -> bấm Đăng ký môn học -> copy link dkmh.tdtu.edu.vn/default.aspx?go=home&Token=...&RequestId=... dán vào chế độ Live."
 }
