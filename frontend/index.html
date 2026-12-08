@@ -88,7 +88,8 @@
 
       <!-- Quick Nav for fast 1-tap mobile jumping -->
       <nav class="quick-nav" aria-label="Điều hướng nhanh">
-        <a href="#secCourses">📚 Chọn môn</a>
+        <a href="#secLiveTable">📋 Bảng ĐKMH thật</a>
+        <a href="#secCourses">📚 Chọn môn tự động</a>
         <a href="#secShifts">⏰ Ca &amp; Thứ</a>
         <a href="#secTimetable">📅 Lịch TKB</a>
         <a href="#secSniper">⚡ Auto-Sniper</a>
@@ -114,6 +115,59 @@
           <span class="stat-value"><span id="statSniperDot" class="pulse-dot"></span><span id="statSniperText" style="font-size:15px;">Sẵn sàng</span></span>
         </div>
       </div>
+
+      <!-- FULL-WIDTH TDTU EXACT REGISTRATION TABLE -->
+      <section class="panel tdtu-table-panel" id="secLiveTable">
+        <div class="section-head">
+          <div>
+            <h3>📋 Bảng Đăng ký Môn học Trực tiếp (Quét chuẩn giao diện TDTU)</h3>
+            <p id="liveTableMeta" class="muted small">Hiển thị đúng 100% các lớp, sĩ số SL/Tối đa, lịch học và trạng thái tick từ cổng ĐKMH TDTU.</p>
+          </div>
+          <div style="display:flex; gap:8px; flex-wrap:wrap; align-items:center;">
+            <span id="liveTableCountBadge" class="pill pill-gray">0 nhóm lớp</span>
+            <button type="button" id="btnLiveTableRescan" class="btn btn-primary btn-sm">↻ Quét lại web TDTU ngay</button>
+          </div>
+        </div>
+
+        <div class="tdtu-table-toolbar">
+          <input id="liveTableSearch" type="search" class="search-input" placeholder="Lọc nhanh theo Mã MH (VD: L00049, L00052), tên môn, nhóm, Thứ..." />
+          <div class="tdtu-filter-pills">
+            <button type="button" class="preset-btn active" data-live-filter="all" id="btnFilterAll">Tất cả</button>
+            <button type="button" class="preset-btn" data-live-filter="open" id="btnFilterOpen">🟢 Còn chỗ</button>
+            <button type="button" class="preset-btn" data-live-filter="checked" id="btnFilterChecked">✅ Đã đăng ký</button>
+          </div>
+        </div>
+
+        <div class="tdtu-table-wrap">
+          <table class="tdtu-dky-table" id="tdtuLiveTable">
+            <thead>
+              <tr>
+                <th class="col-chk" title="Chọn đăng ký">Chọn</th>
+                <th class="col-chk" title="Đăng ký nhóm đầy sĩ số">ĐK đầy</th>
+                <th class="col-code">Mã MH</th>
+                <th class="col-name">Môn học</th>
+                <th class="col-grp">Nhóm</th>
+                <th class="col-cap">SL/Tối đa</th>
+                <th class="col-wl">SL ĐK đầy</th>
+                <th class="col-sched">Lịch học (Tiết - Thứ - Phòng - Tuần)</th>
+                <th class="col-act">Thao tác</th>
+              </tr>
+            </thead>
+            <tbody id="tdtuLiveTableBody"></tbody>
+          </table>
+        </div>
+
+        <div class="tdtu-table-footer">
+          <div class="tdtu-table-actions">
+            <button type="button" id="btnLiveTableRegisterChecked" class="btn btn-primary">✓ Đăng ký các nhóm đã tick (<span id="liveTickCount">0</span>)</button>
+            <button type="button" id="btnLiveTableClearTicks" class="btn btn-secondary btn-sm">✕ Bỏ tick mới</button>
+          </div>
+          <div class="tdtu-selected-summary" id="tdtuSelectedSummary">
+            <div class="tdtu-selected-summary-head">Các môn học đang lựa chọn / đã đăng ký</div>
+            <div class="tdtu-selected-summary-body" id="tdtuSelectedSummaryList">Chưa có môn nào được đăng ký.</div>
+          </div>
+        </div>
+      </section>
 
       <div class="dashboard">
       <!-- LEFT COLUMN: Courses & Preferences -->

@@ -66,6 +66,12 @@ class Section:
     capacity: int
     enrolled: int
     slots: List[TimeSlot] = field(default_factory=list)
+    raw_schedule: str = ""
+    waitlist_count: int = 0
+    is_checked: bool = False
+    is_disabled: bool = False
+    can_waitlist: bool = False
+    waitlist_checked: bool = False
 
     @property
     def remaining(self) -> int:
@@ -92,6 +98,12 @@ class Section:
             "remaining": self.remaining,
             "is_full": self.is_full,
             "slots": [s.to_dict() for s in self.slots],
+            "raw_schedule": self.raw_schedule,
+            "waitlist_count": self.waitlist_count,
+            "is_checked": self.is_checked,
+            "is_disabled": self.is_disabled,
+            "can_waitlist": self.can_waitlist,
+            "waitlist_checked": self.waitlist_checked,
         }
 
 

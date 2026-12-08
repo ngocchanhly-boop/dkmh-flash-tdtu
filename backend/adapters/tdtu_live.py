@@ -401,7 +401,8 @@ class _TDTUDkyPageParser(HTMLParser):
                 self.captcha_field = name
             elif itype == "checkbox" and name:
                 checked = "checked" in attr_map
-                cb = {"name": name, "value": val or "on", "checked": checked}
+                disabled = "disabled" in attr_map
+                cb = {"name": name, "value": val or "on", "checked": checked, "disabled": disabled}
                 if self._in_tr:
                     self._current_checkboxes.append(cb)
                 else:
@@ -435,13 +436,13 @@ def parse_tdtu_dky_page_html(html: str) -> Dict:
     cap_re = re.compile(r"(\d+)\s*/\s*(\d+)")
 
     courses_map: Dict[str, Course] = {}
-    checkbox_map: Dict[str, Dict] = {}  # section_id -> {name, value, checked}
+    checkbox_map: Dict[str, Dict] = {}  # section_id -> {name, value, checked, disabled}
     checked_section_ids: List[str] = []
 
     for row in p.rows:
         cells = row["cells"]
         cbs = row["checkboxes"]
-        if len(cells) < 6:
+        if len(cells) < 5:
             continue
 
         # Locate course code cell (col 1 or col 2 when 2 checkbox cols exist)
@@ -450,31 +451,49 @@ def parse_tdtu_dky_page_html(html: str) -> Dict:
             if code_re.match(cells[i].strip().upper()):
                 code_idx = i
                 break
-        if code_idx == -1 or code_idx + 4 >= len(cells):
+        if code_idx == -1 or code_idx + 3 >= len(cells):
             continue
 
         code = cells[code_idx].strip().upper()
         name = cells[code_idx + 1].strip()
-        credits_raw = cells[code_idx + 2].strip()
-        credits = int(credits_raw) if credits_raw.isdigit() else 0
-        group_id = cells[code_idx + 3].strip() or "01"
 
-        # Find SL/Tối đa (e.g., "30/35" or "19 / 30" inside nested spans)
+        # Find SL/Tối đa (e.g., "128/125" or "30/35") first — works for BOTH 8-col (no Số TC) and 9-col (with Số TC) tables
         enrolled, capacity = 0, 40
-        cap_idx = code_idx + 4
-        for j in range(code_idx + 4, min(len(cells), code_idx + 7)):
+        cap_idx = -1
+        for j in range(code_idx + 2, min(len(cells), code_idx + 7)):
             cm = cap_re.search(cells[j])
             if cm:
                 enrolled, capacity = int(cm.group(1)), int(cm.group(2))
                 cap_idx = j
                 break
 
-        # Schedule cell is the first cell after cap_idx containing "Thứ" or period mask
+        if cap_idx == code_idx + 3:
+            # Real TDTU 8-column layout: [cb1, cb2, Mã MH, Môn học, Nhóm, SL/Tối đa, SL ĐK đầy, Lịch học]
+            credits = 0
+            group_id = cells[code_idx + 2].strip() or "01"
+        elif cap_idx >= code_idx + 4:
+            # 9-column layout with Số TC: [cb1, cb2, Mã MH, Môn học, Số TC, Nhóm, SL/Tối đa, ...]
+            credits_raw = cells[code_idx + 2].strip()
+            credits = int(credits_raw) if credits_raw.isdigit() else 0
+            group_id = cells[code_idx + 3].strip() or "01"
+        else:
+            # Fallback if no SL/Tối đa pattern found
+            cap_idx = code_idx + 3
+            credits = 0
+            group_id = cells[code_idx + 2].strip() or "01"
+
+        # Waitlist count ("SL ĐK nhóm đầy") is typically the integer cell right after SL/Tối đa
+        waitlist_count = 0
+        if cap_idx + 1 < len(cells) and cells[cap_idx + 1].strip().isdigit():
+            waitlist_count = int(cells[cap_idx + 1].strip())
+
+        # Schedule cell is the first cell after cap_idx containing "Thứ", "Phòng", or period mask "---"
         sched_text = ""
         lecturer = "TDTU"
         for j in range(cap_idx + 1, len(cells)):
-            if "thứ" in cells[j].lower() or "---" in cells[j]:
-                sched_text = cells[j]
+            cell_low = cells[j].lower()
+            if "thứ" in cell_low or "---" in cells[j] or "phòng" in cell_low:
+                sched_text = cells[j].strip()
                 if j + 1 < len(cells) and cells[j + 1].strip():
                     lecturer = cells[j + 1].strip()
                 break
@@ -487,6 +506,13 @@ def parse_tdtu_dky_page_html(html: str) -> Dict:
         # Split dotted lab group like "01.1" into group_id="01", lab_id="1"
         base_group, lab_id = (group_id.split(".", 1) if "." in group_id else (group_id, None))
 
+        primary_cb = cbs[0] if cbs else None
+        waitlist_cb = cbs[1] if len(cbs) > 1 else None
+        is_checked = bool(primary_cb and primary_cb["checked"])
+        is_disabled = bool(primary_cb and primary_cb.get("disabled"))
+        can_waitlist = bool(waitlist_cb and not waitlist_cb.get("disabled"))
+        waitlist_checked = bool(waitlist_cb and waitlist_cb["checked"])
+
         sec = Section(
             section_id=section_id,
             course_code=code,
@@ -498,6 +524,12 @@ def parse_tdtu_dky_page_html(html: str) -> Dict:
             capacity=capacity,
             enrolled=enrolled,
             slots=slots,
+            raw_schedule=sched_text,
+            waitlist_count=waitlist_count,
+            is_checked=is_checked,
+            is_disabled=is_disabled,
+            can_waitlist=can_waitlist,
+            waitlist_checked=waitlist_checked,
         )
 
         if code not in courses_map:
@@ -511,10 +543,9 @@ def parse_tdtu_dky_page_html(html: str) -> Dict:
             )
         courses_map[code].sections.append(sec)
 
-        if cbs:
-            primary_cb = cbs[0]
+        if primary_cb:
             checkbox_map[section_id] = primary_cb
-            if primary_cb["checked"]:
+            if is_checked:
                 checked_section_ids.append(section_id)
 
     register_btn = None

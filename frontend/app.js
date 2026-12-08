@@ -18,6 +18,8 @@ const state = {
   allowedShifts: new Set([1, 2, 3, 4]),
   preferredShifts: new Set([2, 3]),
   allowedDays: new Set([2, 3, 4, 5, 6]),
+  liveTableFilter: "all",
+  liveTickedSections: new Set(),
   eventSource: null,
 };
 
@@ -320,8 +322,8 @@ function renderCourses() {
       <div>
         <div class="course-title">${escapeHtml(c.code)} — ${escapeHtml(c.name)}</div>
         <div class="course-meta">
-          <span>${c.credits} TC</span>
-          <span>• ${c.open_sections}/${c.total_sections} nhóm còn chỗ</span>
+          ${c.credits > 0 ? `<span>${c.credits} TC</span><span>•</span>` : ""}
+          <span>${c.open_sections}/${c.total_sections} nhóm còn chỗ</span>
           ${c.has_lab ? "<span>• Có Thực hành</span>" : ""}
           ${isReg ? '<span style="color:#15803d;font-weight:700">• Đã ĐK</span>' : ""}
         </div>
@@ -336,6 +338,175 @@ function renderCourses() {
     list.appendChild(item);
   }
   updateStats();
+}
+
+function renderLiveTdtuTable() {
+  const tbody = $("tdtuLiveTableBody");
+  if (!tbody) return;
+  tbody.innerHTML = "";
+
+  const q = ($("liveTableSearch")?.value || "").trim().toLowerCase();
+  const regIds = new Set(state.registered.map((r) => r.section_id));
+
+  // Flatten all sections in exact order returned by TDTU
+  const allRows = [];
+  for (const c of state.courses) {
+    for (const sec of c.sections || []) {
+      allRows.push(sec);
+    }
+  }
+
+  // Prune ticked sections that no longer exist or are already enrolled
+  const validIds = new Set(allRows.map((s) => s.section_id));
+  for (const sid of [...state.liveTickedSections]) {
+    if (!validIds.has(sid) || regIds.has(sid)) {
+      state.liveTickedSections.delete(sid);
+    }
+  }
+
+  const filtered = allRows.filter((sec) => {
+    const isEnrolled = sec.is_checked || regIds.has(sec.section_id);
+    if (state.liveTableFilter === "open" && sec.is_full) return false;
+    if (state.liveTableFilter === "checked" && !isEnrolled) return false;
+    if (!q) return true;
+    const grp = sec.lab_id ? `${sec.group_id}.${sec.lab_id}` : sec.group_id;
+    const hay = `${sec.course_code} ${sec.course_name} ${grp} ${sec.raw_schedule || ""} ${(sec.slots || [])
+      .map((sl) => `${sl.day_label} ${sl.shift_label} ${sl.room}`)
+      .join(" ")}`.toLowerCase();
+    return hay.includes(q);
+  });
+
+  if ($("liveTableCountBadge")) {
+    $("liveTableCountBadge").textContent = `${filtered.length}/${allRows.length} nhóm lớp`;
+  }
+  if ($("liveTickCount")) {
+    $("liveTickCount").textContent = String(state.liveTickedSections.size);
+  }
+  if ($("btnLiveTableRegisterChecked")) {
+    $("btnLiveTableRegisterChecked").disabled = state.liveTickedSections.size === 0;
+  }
+
+  // Render bottom-right TDTU-style dark summary box ("Các môn học đang lựa chọn / đã đăng ký")
+  const summaryEl = $("tdtuSelectedSummaryList");
+  if (summaryEl) {
+    const enrolledList = state.registered.length
+      ? state.registered
+      : allRows.filter((s) => s.is_checked);
+    if (!enrolledList.length) {
+      summaryEl.innerHTML = `<span style="color:#94a3b8;">Chưa có môn nào được đăng ký.</span>`;
+    } else {
+      summaryEl.innerHTML = enrolledList
+        .map(
+          (s) =>
+            `<div class="tdtu-selected-item"><span>${escapeHtml(s.course_name)}</span><span style="color:#93c5fd;">${escapeHtml(s.course_code)} - N${escapeHtml(s.group_id)}</span></div>`
+        )
+        .join("");
+    }
+  }
+
+  if (!filtered.length) {
+    tbody.innerHTML = `<tr><td colspan="9" style="text-align:center; padding:18px; color:#64748b;">${
+      allRows.length
+        ? "Không có nhóm lớp nào khớp bộ lọc hiện tại."
+        : state.mode === "live"
+          ? "Chưa có dữ liệu bảng ĐKMH từ web trường. Bấm '↻ Quét lại web TDTU ngay' khi cổng mở."
+          : "Chưa có dữ liệu môn học."
+    }</td></tr>`;
+    return;
+  }
+
+  for (const sec of filtered) {
+    const isEnrolled = Boolean(sec.is_checked || regIds.has(sec.section_id));
+    const isTicked = state.liveTickedSections.has(sec.section_id);
+    const grp = sec.lab_id ? `${sec.group_id}.${sec.lab_id}` : sec.group_id;
+    const capCls = sec.is_full ? "tdtu-cap-full" : "tdtu-cap-open";
+    const parsedSlots = (sec.slots || [])
+      .map((sl) => `${sl.day_label} ${sl.shift_label}${sl.room && sl.room !== "TDTU" ? ` (${sl.room})` : ""}`)
+      .join(" | ");
+    const rawSched = sec.raw_schedule || parsedSlots || "Chưa có lịch";
+
+    const tr = document.createElement("tr");
+    if (isEnrolled) tr.className = "row-enrolled";
+    else if (isTicked) tr.className = "row-ticked";
+
+    let actionHtml = "";
+    if (isEnrolled) {
+      actionHtml = sec.is_disabled
+        ? `<span class="pill pill-gray">Đã khóa</span>`
+        : `<button type="button" class="btn btn-danger btn-xs" data-act="drop">Hủy</button>`;
+    } else if (!sec.is_full) {
+      actionHtml = `<button type="button" class="btn btn-primary btn-xs" data-act="reg">Đăng ký</button>`;
+    } else {
+      actionHtml = `<button type="button" class="btn btn-secondary btn-xs" data-act="snipe">Săn chỗ</button>`;
+    }
+
+    tr.innerHTML = `
+      <td class="col-chk">
+        <input type="checkbox" class="live-row-chk" ${isEnrolled || isTicked ? "checked" : ""} ${
+          isEnrolled || sec.is_disabled ? "disabled" : ""
+        } />
+      </td>
+      <td class="col-chk">
+        <input type="checkbox" disabled ${sec.waitlist_checked ? "checked" : ""} title="ĐK nhóm đầy sĩ số" />
+      </td>
+      <td class="col-code">${escapeHtml(sec.course_code)}</td>
+      <td class="col-name">${escapeHtml(sec.course_name)}</td>
+      <td class="col-grp">${escapeHtml(grp)}</td>
+      <td class="col-cap"><span class="${capCls}">${sec.enrolled}/${sec.capacity}</span></td>
+      <td class="col-wl">${sec.waitlist_count ?? 0}</td>
+      <td class="col-sched">
+        <div>${escapeHtml(rawSched)}</div>
+        ${sec.raw_schedule && parsedSlots ? `<span class="tdtu-sched-parsed">${escapeHtml(parsedSlots)}</span>` : ""}
+      </td>
+      <td class="col-act">${actionHtml}</td>
+    `;
+
+    const chk = tr.querySelector(".live-row-chk");
+    if (chk && !chk.disabled) {
+      chk.addEventListener("change", () => {
+        if (chk.checked) state.liveTickedSections.add(sec.section_id);
+        else state.liveTickedSections.delete(sec.section_id);
+        renderLiveTdtuTable();
+      });
+    }
+
+    const actBtn = tr.querySelector("button[data-act]");
+    if (actBtn) {
+      actBtn.addEventListener("click", async () => {
+        const act = actBtn.dataset.act;
+        if (act === "reg") {
+          await withButtonLoading(actBtn, "Đang ĐK...", async () => {
+            const res = await api("/api/register", {
+              method: "POST",
+              body: JSON.stringify({ section_id: sec.section_id }),
+            });
+            if (res.result?.needs_verification) {
+              openVerifyModal(res.result.challenge || { section_id: sec.section_id, needs_captcha: true });
+            }
+            showToast(res.result?.message || "Đã gửi lệnh đăng ký!", res.result?.success ? "success" : "warn");
+            await refreshPortalData(false);
+          });
+        } else if (act === "drop") {
+          await withButtonLoading(actBtn, "Đang hủy...", async () => {
+            const res = await api("/api/drop", {
+              method: "POST",
+              body: JSON.stringify({ section_id: sec.section_id }),
+            });
+            showToast(res.result?.message || "Đã gửi lệnh hủy!", res.result?.success ? "success" : "warn");
+            await refreshPortalData(false);
+          });
+        } else if (act === "snipe") {
+          state.selectedCourseCodes.add(sec.course_code);
+          if ($("chkIncludeFull")) $("chkIncludeFull").checked = true;
+          renderCourses();
+          showToast(`Đã chọn môn ${sec.course_code} vào mục Xếp lịch / Auto-Sniper!`, "info");
+          $("secShifts")?.scrollIntoView({ behavior: "smooth" });
+        }
+      });
+    }
+
+    tbody.appendChild(tr);
+  }
 }
 
 function renderTimetable() {
@@ -580,6 +751,7 @@ async function refreshPortalData(clearWarnings = true) {
     state.studyPlan = [];
     if (clearWarnings) $("planWarnings").classList.add("hidden");
     renderCourses();
+    renderLiveTdtuTable();
     renderRegistered();
     renderTimetable();
   } catch (err) {
@@ -593,6 +765,7 @@ async function refreshPortalData(clearWarnings = true) {
       }
       renderCourses();
     }
+    renderLiveTdtuTable();
     const warn = $("planWarnings");
     warn.textContent = err.message;
     warn.classList.remove("hidden");
@@ -917,6 +1090,69 @@ async function init() {
   };
 
   $("courseSearch").oninput = () => renderCourses();
+
+  // TDTU Exact Live Registration Table handlers
+  if ($("liveTableSearch")) {
+    $("liveTableSearch").oninput = () => renderLiveTdtuTable();
+  }
+  const setLiveFilter = (mode) => {
+    state.liveTableFilter = mode;
+    for (const id of ["btnFilterAll", "btnFilterOpen", "btnFilterChecked"]) {
+      const b = $(id);
+      if (b) b.classList.toggle("active", b.dataset.liveFilter === mode);
+    }
+    renderLiveTdtuTable();
+  };
+  if ($("btnFilterAll")) $("btnFilterAll").onclick = () => setLiveFilter("all");
+  if ($("btnFilterOpen")) $("btnFilterOpen").onclick = () => setLiveFilter("open");
+  if ($("btnFilterChecked")) $("btnFilterChecked").onclick = () => setLiveFilter("checked");
+  if ($("btnLiveTableRescan")) {
+    $("btnLiveTableRescan").onclick = () =>
+      withButtonLoading($("btnLiveTableRescan"), "⏳ Đang quét web TDTU...", async () => {
+        await refreshPortalData(true);
+        showToast(`Đã quét mới ${state.courses.length} môn học từ cổng TDTU!`, "success");
+      });
+  }
+  if ($("btnLiveTableClearTicks")) {
+    $("btnLiveTableClearTicks").onclick = () => {
+      state.liveTickedSections.clear();
+      renderLiveTdtuTable();
+    };
+  }
+  if ($("btnLiveTableRegisterChecked")) {
+    $("btnLiveTableRegisterChecked").onclick = () =>
+      withButtonLoading($("btnLiveTableRegisterChecked"), "⏳ Đang gửi ĐK lên TDTU...", async () => {
+        const ids = [...state.liveTickedSections];
+        if (!ids.length) {
+          showToast("Hãy tick ít nhất 1 nhóm lớp trong bảng trước khi bấm Đăng ký!", "warn");
+          return;
+        }
+        let okCount = 0;
+        let lastMsg = "";
+        for (const sid of ids) {
+          const res = await api("/api/register", {
+            method: "POST",
+            body: JSON.stringify({ section_id: sid }),
+          });
+          lastMsg = res.result?.message || "";
+          if (res.result?.needs_verification) {
+            openVerifyModal(res.result.challenge || { section_id: sid, needs_captcha: true });
+            break;
+          }
+          if (res.result?.success) {
+            okCount++;
+            state.liveTickedSections.delete(sid);
+          }
+        }
+        await refreshPortalData(false);
+        showToast(
+          okCount === ids.length
+            ? `Đã đăng ký thành công ${okCount}/${ids.length} nhóm lớp!`
+            : `Đăng ký xong ${okCount}/${ids.length} nhóm. ${lastMsg}`,
+          okCount > 0 ? "success" : "warn"
+        );
+      });
+  }
   $("btnOptimize").onclick = () =>
     withButtonLoading($("btnOptimize"), "⏳ Đang tính lịch tối ưu...", async () => {
       const ok = await runOptimize();

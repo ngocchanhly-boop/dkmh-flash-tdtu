@@ -255,6 +255,70 @@ class TestTDTULiveParser(unittest.TestCase):
         r_clean = detect_captcha_challenge("https://dkmh.tdtu.edu.vn/default.aspx?go=dky", "<table><tr><td>001123</td></tr></table>")
         self.assertFalse(r_clean["detected"])
 
+    def test_parses_real_8col_tdtu_dky_screenshot_layout(self):
+        html = """
+        <form method="post" action="default.aspx?go=dky">
+          <input type="hidden" name="__VIEWSTATE" value="VS8COL" />
+          <input type="submit" name="ctl00$btnDangKy" value="Đăng ký" />
+          <table>
+            <tr>
+              <td><input type="checkbox" name="chk_L00049_01" value="1" /></td>
+              <td><input type="checkbox" name="wl_L00049_01" value="1" /></td>
+              <td>L00049</td>
+              <td>Những kỹ năng thiết yếu cho sự phát triển bền vững - Kỹ năng chuyển hóa cảm xúc</td>
+              <td>01</td>
+              <td><span>128/125</span></td>
+              <td>0</td>
+              <td>-23456---------, Thứ 2, Phòng , -23--------67------</td>
+            </tr>
+            <tr>
+              <td><input type="checkbox" name="chk_000000_07" value="1" checked="checked" disabled="disabled" /></td>
+              <td><input type="checkbox" name="wl_000000_07" value="1" /></td>
+              <td>000000</td>
+              <td>Lịch học Tiếng Anh dự kiến</td>
+              <td>07</td>
+              <td><span>591/400</span></td>
+              <td>0</td>
+              <td>------789------, Thứ 2, Phòng , 12345---90-23------</td>
+            </tr>
+            <tr>
+              <td><input type="checkbox" name="chk_KHSH01_37" value="1" checked="checked" /></td>
+              <td><input type="checkbox" name="wl_KHSH01_37" value="1" /></td>
+              <td>KHSH01</td>
+              <td>Sinh hoạt chủ đề khoa KHUD</td>
+              <td>37</td>
+              <td><span>26/24</span></td>
+              <td>0</td>
+              <td>---------012---, Thứ 6, Phòng , 1-345--------------</td>
+            </tr>
+          </table>
+        </form>
+        """
+        parsed = parse_tdtu_dky_page_html(html)
+        by_code = {c.code: c for c in parsed["courses"]}
+        self.assertIn("L00049", by_code)
+        sec1 = by_code["L00049"].sections[0]
+        self.assertEqual(sec1.group_id, "01")
+        self.assertEqual(sec1.enrolled, 128)
+        self.assertEqual(sec1.capacity, 125)
+        self.assertTrue(sec1.is_full)
+        self.assertEqual(sec1.waitlist_count, 0)
+        self.assertFalse(sec1.is_checked)
+        self.assertFalse(sec1.is_disabled)
+        self.assertTrue(sec1.can_waitlist)
+        self.assertIn("-23456---------", sec1.raw_schedule)
+        self.assertEqual([(s.day, s.shift) for s in sec1.slots], [(2, 1), (2, 2)])
+
+        sec2 = by_code["000000"].sections[0]
+        self.assertEqual(sec2.group_id, "07")
+        self.assertEqual(sec2.enrolled, 591)
+        self.assertEqual(sec2.capacity, 400)
+        self.assertTrue(sec2.is_checked)
+        self.assertTrue(sec2.is_disabled)
+
+        self.assertIn("000000-N07", parsed["checked_section_ids"])
+        self.assertIn("KHSH01-N37", parsed["checked_section_ids"])
+
 
 if __name__ == "__main__":
     unittest.main()
