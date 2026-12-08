@@ -1,0 +1,16 @@
+name: Keep Render Awake
+
+on:
+  schedule:
+    # Ping every 10 minutes so Render Free does not sleep after 15 minutes of inactivity
+    - cron: "*/10 * * * *"
+  workflow_dispatch:
+
+jobs:
+  ping:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Ping DKMH Flash TDTU health endpoint
+        run: |
+          curl -fsS --max-time 25 "https://dkmh-flash-tdtu.onrender.com/api/status" > /dev/null
+          echo "OK: dkmh-flash-tdtu.onrender.com is awake"
