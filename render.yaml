@@ -1,0 +1,9 @@
+services:
+  - type: web
+    name: dkmh-flash-tdtu
+    runtime: python
+    plan: free
+    buildCommand: echo "Zero external dependencies - ready to run"
+    startCommand: python3 server.py
+    healthCheckPath: /api/status
+    autoDeploy: true

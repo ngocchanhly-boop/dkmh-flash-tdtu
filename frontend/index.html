@@ -1,0 +1,355 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>DKMH Flash TDTU — Tự động đăng ký môn học TDTU</title>
+  <meta name="theme-color" content="#0f2a52" />
+  <link rel="manifest" href="/manifest.json" />
+  <link rel="icon" href="/icon.svg" type="image/svg+xml" />
+  <link rel="stylesheet" href="/styles.css" />
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand">
+      <div class="brand-badge">⚡ TDTU</div>
+      <div>
+        <h1>DKMH Flash TDTU</h1>
+        <p class="subtitle">Xếp lịch Ca 1–5 &amp; đăng ký môn học siêu tốc</p>
+      </div>
+    </div>
+
+    <div class="topbar-actions">
+      <div class="mode-switch" role="group" aria-label="Chế độ hoạt động">
+        <button id="btnModeSandbox" class="mode-btn active" data-mode="sandbox">Mô phỏng</button>
+        <button id="btnModeLive" class="mode-btn" data-mode="live">TDTU Live</button>
+      </div>
+      <button id="btnThemeToggle" class="btn btn-ghost btn-sm" title="Chuyển chế độ Sáng / Tối">🌙 Tối</button>
+      <button id="btnOpenLiveConfig" class="btn btn-ghost btn-sm" title="Cấu hình cổng thật TDTU">⚙️ Live</button>
+      <div id="userChip" class="user-chip hidden">
+        <span id="userLabel"></span>
+        <button id="btnLogout" class="btn btn-ghost btn-xs">Thoát</button>
+      </div>
+    </div>
+  </header>
+
+  <main class="container">
+    <!-- LOGIN VIEW -->
+    <section id="loginView" class="login-card">
+      <div class="login-header">
+        <span id="loginModeBadge" class="pill pill-blue">Chế độ Mô phỏng TDTU (Sandbox)</span>
+        <h2>Đăng nhập tài khoản sinh viên TDTU</h2>
+        <p id="loginHint" class="muted">
+          Mọi thông tin đăng nhập chỉ xử lý cục bộ trên máy bạn — không gửi qua máy chủ bên thứ ba.
+        </p>
+      </div>
+
+      <form id="loginForm" class="form-stack">
+        <div class="field">
+          <label for="inputMssv">Mã số sinh viên (MSSV)</label>
+          <input id="inputMssv" type="text" placeholder="VD: 52200123" value="52200123" autocomplete="username" />
+        </div>
+
+        <div class="field" id="passwordField">
+          <label for="inputPassword">Mật khẩu cổng sinh viên</label>
+          <input id="inputPassword" type="password" placeholder="Nhập mật khẩu (chế độ mô phỏng có thể để trống)" autocomplete="current-password" />
+        </div>
+
+        <details id="advancedLiveAuth" class="hidden">
+          <summary class="muted small" style="cursor:pointer; margin-bottom:8px;">Tùy chọn nâng cao (không bắt buộc): dán Link SSO hoặc Cookie</summary>
+          <div class="form-stack" style="margin-top:8px;">
+            <div class="field" id="ssoUrlField">
+              <label for="inputSsoUrl">Link SSO từ dkmh.tdtu.edu.vn</label>
+              <input id="inputSsoUrl" type="url" placeholder="https://dkmh.tdtu.edu.vn/default.aspx?go=home&Token=...&RequestId=..." />
+            </div>
+            <div class="field" id="cookieField">
+              <label for="inputCookie">Session Cookie (ASP.NET_SessionId)</label>
+              <textarea id="inputCookie" rows="2" placeholder="ASP.NET_SessionId=..."></textarea>
+            </div>
+          </div>
+        </details>
+
+        <div id="loginError" class="alert alert-error hidden"></div>
+
+        <div class="btn-row">
+          <button type="submit" class="btn btn-primary btn-lg" id="btnLoginSubmit">Đăng nhập &amp; Kết nối cổng TDTU</button>
+          <button type="button" class="btn btn-secondary btn-lg" id="btnQuickDemo">Vào nhanh bản Mô phỏng</button>
+        </div>
+      </form>
+    </section>
+
+    <!-- DASHBOARD VIEW -->
+    <section id="dashboardView" class="hidden">
+      <!-- Quick Nav for fast 1-tap mobile jumping -->
+      <nav class="quick-nav" aria-label="Điều hướng nhanh">
+        <a href="#secCourses">📚 Chọn môn</a>
+        <a href="#secShifts">⏰ Ca &amp; Thứ</a>
+        <a href="#secTimetable">📅 Lịch TKB</a>
+        <a href="#secSniper">⚡ Auto-Sniper</a>
+        <a href="#secNews">🔔 Thông báo</a>
+      </nav>
+
+      <!-- Lively Quick Stats Strip -->
+      <div class="stats-strip">
+        <div class="stat-card">
+          <span class="stat-label">Môn đang chọn</span>
+          <span class="stat-value" id="statSelected">0</span>
+        </div>
+        <div class="stat-card">
+          <span class="stat-label">Tín chỉ dự kiến</span>
+          <span class="stat-value" id="statPlannedCredits">0 TC</span>
+        </div>
+        <div class="stat-card">
+          <span class="stat-label">Đã đăng ký</span>
+          <span class="stat-value" id="statRegistered">0 môn</span>
+        </div>
+        <div class="stat-card">
+          <span class="stat-label">Auto-Sniper</span>
+          <span class="stat-value"><span id="statSniperDot" class="pulse-dot"></span><span id="statSniperText" style="font-size:15px;">Sẵn sàng</span></span>
+        </div>
+      </div>
+
+      <div class="dashboard">
+      <!-- LEFT COLUMN: Courses & Preferences -->
+      <aside class="panel left-panel">
+        <div class="panel-section" id="secCourses">
+          <div class="section-head">
+            <h3>1. Chọn môn học cần đăng ký</h3>
+            <span id="selectedCountBadge" class="pill pill-red">0 môn</span>
+          </div>
+          <input id="courseSearch" type="search" class="search-input" placeholder="Tìm theo mã môn, tên môn hoặc khoa..." />
+          <div class="preset-bar">
+            <button type="button" class="preset-btn" id="btnPresetCnsh">🧬 Chọn nhanh CNSH</button>
+            <button type="button" class="preset-btn" id="btnClearCourses">✕ Bỏ chọn hết</button>
+          </div>
+          <div id="courseList" class="course-list"></div>
+        </div>
+
+        <div class="panel-section" id="secShifts">
+          <div class="section-head">
+            <h3>2. Chọn ca học &amp; thời gian mong muốn</h3>
+          </div>
+
+          <div class="preset-bar">
+            <button type="button" class="preset-btn" id="btnPresetMorning">🌅 Chỉ học Sáng (Ca 1-2)</button>
+            <button type="button" class="preset-btn" id="btnPresetAfternoon">🌇 Chỉ học Chiều (Ca 3-4)</button>
+            <button type="button" class="preset-btn" id="btnPresetAllShifts">✨ Cả ngày (Ca 1-4)</button>
+          </div>
+
+          <div class="pref-group">
+            <label class="pref-label">Ca học cho phép (chuẩn 5 ca TDTU):</label>
+            <div id="allowedShiftsGrid" class="chip-grid"></div>
+          </div>
+
+          <div class="pref-group">
+            <label class="pref-label">Ca ưu tiên nhất (tính điểm cộng):</label>
+            <div id="preferredShiftsGrid" class="chip-grid"></div>
+          </div>
+
+          <div class="pref-group">
+            <label class="pref-label">Thứ muốn học (bỏ chọn thứ muốn nghỉ):</label>
+            <div id="allowedDaysGrid" class="day-grid"></div>
+          </div>
+
+          <div class="pref-group">
+            <label class="pref-label" for="strategySelect">Chiến lược chọn lịch nhanh nhất:</label>
+            <select id="strategySelect" class="select-input">
+              <option value="compact">Học dồn ít ngày nhất (tối ưu ngày nghỉ)</option>
+              <option value="no_early_morning">Tránh Ca 1 sáng sớm (06:50)</option>
+              <option value="max_slots">Ưu tiên lớp còn nhiều chỗ nhất (dễ đậu)</option>
+              <option value="balanced">Cân bằng các buổi trong tuần</option>
+            </select>
+          </div>
+
+          <label class="checkbox-row">
+            <input type="checkbox" id="chkIncludeFull" />
+            <span>Bao gồm lớp đang đầy để bật <strong>Auto-Sniper</strong> tự săn khi có chỗ</span>
+          </label>
+
+          <label class="checkbox-row">
+            <input type="checkbox" id="chkAutoLogout" checked />
+            <span><strong>Tự động đăng xuất &amp; xóa dữ liệu đăng nhập</strong> ngay sau khi hoàn tất đăng ký (môn đã ĐK trên trường vẫn giữ nguyên)</span>
+          </label>
+
+          <div class="pref-group" style="margin-top:12px;">
+            <label class="pref-label" for="inputWatchCodes">Hoặc nhập sẵn mã môn chờ mở cổng (cách nhau dấu phẩy):</label>
+            <input id="inputWatchCodes" type="text" class="search-input" placeholder="VD: 306102, 602021, 603062, 603146" />
+          </div>
+
+          <div class="btn-stack">
+            <button id="btnOptimize" class="btn btn-primary btn-lg">Tìm phương án lịch tối ưu</button>
+            <button id="btnOneClickAuto" class="btn btn-accent btn-lg">⚡ Tự động tìm &amp; Đăng ký ngay</button>
+            <button id="btnAutoWatch" class="btn btn-secondary btn-lg">🕒 Tự canh mở cổng &amp; Tự đăng ký (Auto-Watch)</button>
+          </div>
+        </div>
+      </aside>
+
+      <!-- RIGHT COLUMN: Visual Timetable, Auto-Reg Controls, Logs, Registered -->
+      <div class="right-col">
+        <!-- Plan Selector & Visual Timetable -->
+        <section class="panel" id="secTimetable">
+          <div class="section-head">
+            <div>
+              <h3>3. Thời khóa biểu đề xuất &amp; Tự động đăng ký</h3>
+              <p id="planMeta" class="muted small">Chọn môn học ở cột trái rồi bấm "Tìm phương án lịch tối ưu".</p>
+            </div>
+            <div id="planTabs" class="plan-tabs"></div>
+          </div>
+
+          <div id="planWarnings" class="alert alert-warn hidden"></div>
+
+          <div class="timetable-wrap">
+            <table class="timetable" id="timetableGrid">
+              <thead>
+                <tr>
+                  <th>Ca / Thứ</th>
+                  <th>Thứ 2</th>
+                  <th>Thứ 3</th>
+                  <th>Thứ 4</th>
+                  <th>Thứ 5</th>
+                  <th>Thứ 6</th>
+                  <th>Thứ 7</th>
+                </tr>
+              </thead>
+              <tbody id="timetableBody"></tbody>
+            </table>
+          </div>
+
+          <div id="planSectionList" class="plan-sections"></div>
+
+          <div class="action-bar">
+            <div class="action-left">
+              <button id="btnStartAutoReg" class="btn btn-primary" disabled>⚡ Bắt đầu Tự động Đăng ký phương án này</button>
+              <button id="btnStopAutoReg" class="btn btn-danger hidden">⏹ Dừng khẩn cấp</button>
+            </div>
+            <div class="action-right" id="sandboxTools">
+              <button id="btnToggleSandboxCaptcha" class="btn btn-secondary btn-sm" title="Bật/tắt thử thách CAPTCHA mô phỏng từ bộ captcha-solver-lab">🧪 CAPTCHA Lab: Tắt</button>
+              <button id="btnSimDrop" class="btn btn-secondary btn-sm" title="Giả lập có sinh viên hủy môn ở lớp đang đầy để kiểm thử Auto-Sniper">🎯 Giả lập SV nhả chỗ</button>
+              <button id="btnResetSandbox" class="btn btn-ghost btn-sm">↺ Reset</button>
+            </div>
+            <div class="action-right hidden" id="liveTools">
+              <button id="btnDiagnose" class="btn btn-secondary btn-sm">🩺 Chẩn đoán kết nối</button>
+              <button id="btnCheckPortal" class="btn btn-secondary btn-sm">🔍 Kiểm tra cổng ĐKMH &amp; Lưu mẫu</button>
+            </div>
+          </div>
+        </section>
+
+        <!-- Live Logs + Registered Courses -->
+        <div class="bottom-grid" id="secSniper">
+          <section class="panel">
+            <div class="section-head">
+              <h3>Nhật ký Tự động Đăng ký (Real-time)</h3>
+              <span id="runnerBadge" class="pill pill-gray">Sẵn sàng</span>
+            </div>
+            <div id="logBox" class="log-box">
+              <div class="log-empty">Chưa có hoạt động nào. Hệ thống đang chờ lệnh của bạn.</div>
+            </div>
+          </section>
+
+          <section class="panel">
+            <div class="section-head">
+              <h3>Môn đã đăng ký thành công</h3>
+              <span id="registeredCreditsBadge" class="pill pill-green">0 tín chỉ</span>
+            </div>
+            <div id="registeredList" class="registered-list">
+              <div class="log-empty">Bạn chưa đăng ký môn nào trong học kỳ này.</div>
+            </div>
+          </section>
+        </div>
+
+        <!-- TDTU Student Portal Announcements -->
+        <section class="panel" id="secNews">
+          <div class="section-head">
+            <div>
+              <h3>🔔 Thông báo mới nhất — Cổng thông tin sinh viên (stdportal)</h3>
+              <p class="muted small">Đọc trực tiếp mục Thông báo từ tài khoản sinh viên của bạn sau khi đăng nhập TDTU Live.</p>
+            </div>
+            <button id="btnRefreshNews" class="btn btn-secondary btn-sm">↻ Cập nhật thông báo</button>
+          </div>
+          <div id="newsList" class="news-list">
+            <div class="log-empty">Đăng nhập TDTU Live để tự động tải mục Thông báo mới nhất của bạn.</div>
+          </div>
+        </section>
+      </div>
+      </div>
+    </section>
+  </main>
+
+  <div id="toastContainer" class="toast-container" aria-live="polite"></div>
+
+  <!-- LIVE CONFIG MODAL -->
+  <div id="liveConfigModal" class="modal hidden" role="dialog" aria-modal="true" aria-labelledby="modalTitle">
+    <div class="modal-card">
+      <div class="section-head">
+        <h3 id="modalTitle">Cấu hình kết nối cổng thật TDTU</h3>
+        <button id="btnCloseModal" class="btn btn-ghost btn-xs">Đóng</button>
+      </div>
+      <p class="muted small">
+        Cập nhật đường dẫn cổng ĐKMH của học kỳ hiện tại (lưu vào <code>config/tdtu_live.json</code>).
+      </p>
+      <form id="liveConfigForm" class="form-stack">
+        <div class="field">
+          <label for="cfgBaseUrl">Student Portal URL</label>
+          <input id="cfgBaseUrl" type="url" />
+        </div>
+        <div class="field">
+          <label for="cfgDkmhUrl">Cổng ĐKMH Base URL</label>
+          <input id="cfgDkmhUrl" type="url" />
+        </div>
+        <div class="field-grid-2">
+          <div class="field">
+            <label for="cfgLoginPath">Login Path</label>
+            <input id="cfgLoginPath" type="text" />
+          </div>
+          <div class="field">
+            <label for="cfgCoursesPath">Courses Path</label>
+            <input id="cfgCoursesPath" type="text" />
+          </div>
+          <div class="field">
+            <label for="cfgRegisterPath">Register Path</label>
+            <input id="cfgRegisterPath" type="text" />
+          </div>
+          <div class="field">
+            <label for="cfgRetryInterval">Chu kỳ săn tối thiểu (giây, ≥ 2s)</label>
+            <input id="cfgRetryInterval" type="number" step="0.5" min="2" />
+          </div>
+        </div>
+        <div class="btn-row">
+          <button type="submit" class="btn btn-primary">Lưu cấu hình</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <!-- INTERACTIVE CAPTCHA / PASSWORD CONFIRMATION MODAL -->
+  <div id="verifyModal" class="modal hidden" role="dialog" aria-modal="true" aria-labelledby="verifyTitle">
+    <div class="modal-card">
+      <div class="section-head">
+        <h3 id="verifyTitle">🔐 Xác nhận bảo mật từ cổng TDTU</h3>
+        <button id="btnCancelVerify" class="btn btn-ghost btn-xs">Hủy</button>
+      </div>
+      <p id="verifyDesc" class="muted small">
+        Cổng ĐKMH TDTU yêu cầu xác nhận trước khi gửi lệnh đăng ký. Nhập nhanh rồi bấm Enter để tiếp tục ngay!
+      </p>
+      <form id="verifyForm" class="form-stack">
+        <div id="verifyCaptchaBlock" class="field hidden">
+          <label for="inputCaptcha">Nhập mã xác nhận (CAPTCHA) trong hình:</label>
+          <div style="background:#fff; padding:8px; border-radius:8px; border:1px solid var(--border); text-align:center;">
+            <img id="verifyCaptchaImg" alt="Mã CAPTCHA TDTU" style="max-height:70px; max-width:100%;" />
+          </div>
+          <input id="inputCaptcha" type="text" placeholder="Gõ các chữ cái/số trong hình..." autocomplete="off" />
+        </div>
+        <div id="verifyPassBlock" class="field hidden">
+          <label for="inputConfirmPass">Xác nhận lại mật khẩu tài khoản TDTU:</label>
+          <input id="inputConfirmPass" type="password" placeholder="Nhập mật khẩu xác nhận (không lưu ra đĩa)" autocomplete="off" />
+        </div>
+        <div class="btn-row">
+          <button type="submit" class="btn btn-primary btn-lg">⚡ Xác nhận &amp; Tiếp tục đăng ký</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <script type="module" src="/app.js"></script>
+</body>
+</html>

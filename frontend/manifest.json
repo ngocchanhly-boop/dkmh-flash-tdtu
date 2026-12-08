@@ -1,0 +1,17 @@
+{
+  "name": "DKMH Flash TDTU",
+  "short_name": "DKMH Flash",
+  "description": "Tự động xếp lịch Ca 1-5 & đăng ký môn học siêu tốc cho sinh viên Đại học Tôn Đức Thắng (TDTU)",
+  "start_url": "/",
+  "display": "standalone",
+  "background_color": "#0f2a52",
+  "theme_color": "#0f2a52",
+  "icons": [
+    {
+      "src": "/icon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any maskable"
+    }
+  ]
+}

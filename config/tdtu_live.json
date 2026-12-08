@@ -1,0 +1,17 @@
+{
+  "school": "Đại học Tôn Đức Thắng (TDTU)",
+  "portal_type": "aspnet_webforms",
+  "base_url": "https://stdportal.tdtu.edu.vn",
+  "dkmh_base_url": "https://dkmh.tdtu.edu.vn",
+  "login_path": "/Login/SignIn",
+  "home_path": "/default.aspx?go=home",
+  "courses_path": "/default.aspx?go=dky",
+  "registered_path": "/default.aspx?go=kqdk",
+  "register_path": "/default.aspx?go=dky",
+  "drop_path": "/default.aspx?go=dky",
+  "mssv_field": "user",
+  "password_field": "pass",
+  "timeout_seconds": 12,
+  "min_retry_interval_seconds": 2.0,
+  "notes": "TDTU dùng ASP.NET WebForms tại dkmh.tdtu.edu.vn/default.aspx. Cách an toàn nhất: đăng nhập stdportal.tdtu.edu.vn -> bấm Đăng ký môn học -> copy link dkmh.tdtu.edu.vn/default.aspx?go=home&Token=...&RequestId=... dán vào chế độ Live."
+}
