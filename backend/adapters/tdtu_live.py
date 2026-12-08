@@ -944,6 +944,21 @@ class TDTULiveAdapter(PortalAdapter):
         with self._lock:
             if not self._profile:
                 return []
+            # When ĐKMH portal is open, the live checked rows on default.aspx?go=dky are the exact source of truth
+            if self._portal_meta.get("registration_open"):
+                try:
+                    dky = self._fetch_dky_state()
+                    if not dky.get("is_json"):
+                        checked_set = set(dky.get("checked_section_ids", []))
+                        enrolled_secs: List[Section] = []
+                        for c in dky.get("courses", []):
+                            for s in c.sections:
+                                if s.section_id in checked_set:
+                                    enrolled_secs.append(s)
+                        if enrolled_secs:
+                            return enrolled_secs
+                except Exception:
+                    pass
             try:
                 path = self._portal_meta.get("menus", {}).get("enrolled") or self._config["registered_path"]
                 url = urllib.parse.urljoin(self._config["dkmh_base_url"].rstrip("/") + "/", path)

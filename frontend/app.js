@@ -703,13 +703,21 @@ async function switchMode(newMode) {
     state.mode = data.mode;
     state.authenticated = data.authenticated;
     state.profile = data.profile;
+    state.courses = [];
+    state.registered = [];
     state.plans = [];
+    state.studyPlan = [];
+    state.selectedCourseCodes.clear();
     renderAuthViews();
+    renderCourses();
+    renderRegistered();
+    renderTimetable();
     if (state.authenticated) {
       await refreshPortalData();
+      loadNews();
     }
   } catch (err) {
-    alert(err.message);
+    showToast(err.message, "error");
   }
 }
 
@@ -732,6 +740,11 @@ async function handleLogin(mssv, password, cookie, ssoUrl = "") {
     });
     state.authenticated = true;
     state.profile = data.profile;
+    state.courses = [];
+    state.registered = [];
+    state.plans = [];
+    state.studyPlan = [];
+    state.selectedCourseCodes.clear();
     renderAuthViews();
     showToast(
       state.mode === "live"
@@ -855,6 +868,12 @@ async function init() {
   loadNews();
 
   // Wire remaining dashboard handlers
+  $("btnRescanCourses").onclick = () =>
+    withButtonLoading($("btnRescanCourses"), "⏳ Đang quét TDTU...", async () => {
+      await refreshPortalData(true);
+      showToast(`Đã quét lại ${state.courses.length} môn và ${state.registered.length} môn đã ĐK trực tiếp từ cổng!`, "success");
+    });
+
   $("btnPresetCnsh").onclick = () => {
     state.selectedCourseCodes = new Set(["602021", "602024", "603062", "603146", "306102"]);
     renderCourses();
