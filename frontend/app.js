@@ -825,7 +825,7 @@ function updateRealtimeBadge() {
       badge.textContent = `🧪 Mô phỏng${ts}`;
       badge.className = "pill pill-gray";
     } else if (state.realtimeEnabled) {
-      badge.textContent = `🟢 Realtime 10s${ts}`;
+      badge.textContent = `🟢 Realtime 25s${ts}`;
       badge.className = "pill pill-green";
     } else {
       badge.textContent = `⏸ Đã tạm dừng${ts}`;
@@ -860,7 +860,7 @@ function startRealtimeSync() {
     } finally {
       state.realtimeBusy = false;
     }
-  }, 10000);
+  }, 25000);
   updateRealtimeBadge();
 }
 

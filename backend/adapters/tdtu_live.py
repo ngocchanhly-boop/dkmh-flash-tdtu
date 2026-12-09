@@ -13,6 +13,7 @@ Never writes credentials or tokens to disk.
 from __future__ import annotations
 
 import base64
+import gzip
 import http.cookiejar
 import json
 import os
@@ -357,6 +358,8 @@ class _TDTUDkyPageParser(HTMLParser):
         super().__init__()
         self.hidden_inputs: Dict[str, str] = {}
         self.submit_buttons: List[Tuple[str, str]] = []  # (name, value)
+        self.postback_links: List[Tuple[str, str]] = []  # (event_target, id_or_href)
+        self.form_action: str = ""
         self.page_checkboxes: List[Dict] = []  # checkboxes outside table rows (e.g., "Tôi đã đọc và hiểu...")
         self.rows: List[Dict] = []  # {cells: [str], checkboxes: [{name, value, checked}]}
         self.captcha_field: Optional[str] = None
@@ -371,7 +374,15 @@ class _TDTUDkyPageParser(HTMLParser):
     def handle_starttag(self, tag: str, attrs: List[Tuple[str, Optional[str]]]) -> None:
         t = tag.lower()
         attr_map = {k.lower(): (v or "") for k, v in attrs}
-        if t == "tr":
+        if t == "form" and not self.form_action:
+            self.form_action = attr_map.get("action", "")
+        elif t == "a":
+            href = attr_map.get("href", "")
+            if "__doPostBack" in href:
+                m = re.search(r"__doPostBack\(\s*['\"]([^'\"]+)['\"]", href)
+                if m:
+                    self.postback_links.append((m.group(1), attr_map.get("id", "")))
+        elif t == "tr":
             self._in_tr = True
             self._current_cells = []
             self._current_checkboxes = []
@@ -564,6 +575,15 @@ def parse_tdtu_dky_page_html(html: str) -> Dict:
         ):
             confirm_btn = (bname, bval)
 
+    register_postback = None
+    drop_postback = None
+    for target, link_id in p.postback_links:
+        comb = f"{target} {link_id}".lower()
+        if "cmddangky" in comb or ("dangky" in comb and "huy" not in comb and "hangdoi" not in comb):
+            register_postback = target
+        elif "cmdhuymondk" in comb and "hangdoi" not in comb:
+            drop_postback = target
+
     captcha_scan = detect_captcha_challenge("", html)
     return {
         "courses": list(courses_map.values()),
@@ -571,8 +591,11 @@ def parse_tdtu_dky_page_html(html: str) -> Dict:
         "page_checkboxes": p.page_checkboxes,
         "checked_section_ids": checked_section_ids,
         "hidden_inputs": p.hidden_inputs,
+        "form_action": p.form_action,
         "register_btn": register_btn,
+        "register_postback": register_postback,
         "drop_btn": drop_btn,
+        "drop_postback": drop_postback,
         "confirm_btn": confirm_btn,
         "captcha_field": p.captcha_field,
         "captcha_img_src": p.captcha_img_src,
@@ -721,6 +744,7 @@ class TDTULiveAdapter(PortalAdapter):
             "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36",
             "Accept": "text/html,application/xhtml+xml,application/json;q=0.9,*/*;q=0.8",
             "Accept-Language": "vi-VN,vi;q=0.9,en;q=0.8",
+            "Accept-Encoding": "gzip",
         }
         if self._raw_cookie:
             headers["Cookie"] = self._raw_cookie
@@ -735,7 +759,13 @@ class TDTULiveAdapter(PortalAdapter):
         req = urllib.request.Request(url, data=data, headers=headers, method=method)
         timeout = int(self._config.get("timeout_seconds", 12))
         with self._opener.open(req, timeout=timeout) as resp:
-            raw = resp.read().decode("utf-8", errors="replace")
+            raw_bytes = resp.read()
+            if (resp.headers.get("Content-Encoding") or "").lower() == "gzip" or raw_bytes[:2] == b"\x1f\x8b":
+                try:
+                    raw_bytes = gzip.decompress(raw_bytes)
+                except Exception:
+                    pass
+            raw = raw_bytes.decode("utf-8", errors="replace")
             return resp.status, raw
 
     def _request_json(self, base: str, path: str, method: str = "GET", payload: Optional[Dict] = None) -> Dict:
@@ -1236,48 +1266,61 @@ class TDTULiveAdapter(PortalAdapter):
                         },
                     )
 
-                # Build real ASP.NET WebForms POST payload: hidden inputs + agreement checkboxes + all existing checked + target checkbox + verification + 'Đăng ký' button
+                # Build real ASP.NET WebForms POST payload: hidden inputs + agreement checkboxes + all existing checked + target checkbox + verification + 'Đăng ký' PostBack/button
+                post_url = urllib.parse.urljoin(dky["url"], dky.get("form_action") or dky["url"])
+                selected_sids = list(dict.fromkeys(list(dky.get("checked_section_ids", [])) + [section_id]))
+
                 form_data: Dict[str, str] = dict(dky.get("hidden_inputs", {}))
                 for pcb in dky.get("page_checkboxes", []):
                     form_data[pcb["name"]] = pcb["value"]
-                for sid in dky.get("checked_section_ids", []):
+                for sid in selected_sids:
                     cb = cb_map.get(sid)
                     if cb:
                         form_data[cb["name"]] = cb["value"]
-                target_cb = cb_map[section_id]
-                form_data[target_cb["name"]] = target_cb["value"]
 
                 if dky.get("captcha_field"):
                     form_data[dky["captcha_field"]] = str(ver.get("captcha_text", "")).strip()
                 if dky.get("password_confirm_field"):
                     form_data[dky["password_confirm_field"]] = resolved_password
 
+                reg_pb = dky.get("register_postback")
                 reg_btn = dky.get("register_btn")
-                if reg_btn:
+                if reg_pb:
+                    form_data["__EVENTTARGET"] = reg_pb
+                    form_data["__EVENTARGUMENT"] = ""
+                elif reg_btn:
                     form_data[reg_btn[0]] = reg_btn[1]
 
                 _, resp_html = self._fetch_text(
-                    dky["url"],
+                    post_url,
                     method="POST",
                     form_data=form_data,
                     extra_headers={"Referer": dky["url"]},
                 )
                 after = parse_tdtu_dky_page_html(resp_html)
 
-                # Auto-confirm 2-step confirmation screen (e.g. 'Xác nhận' / 'Đồng ý' / 'Lưu') when NO CAPTCHA is required
+                # Step 2: Auto-confirm TDTU's #confirm_pass / 'Xác nhận' modal (ctl00$btnYes_Confirm) when NO CAPTCHA is required
                 if after.get("confirm_btn") and not after.get("captcha_detected") and section_id not in after.get("checked_section_ids", []):
+                    confirm_url = urllib.parse.urljoin(dky["url"], after.get("form_action") or post_url)
                     confirm_form: Dict[str, str] = dict(after.get("hidden_inputs", {}))
+                    confirm_form["__EVENTTARGET"] = ""
+                    confirm_form["__EVENTARGUMENT"] = ""
                     for pcb in after.get("page_checkboxes", []):
                         confirm_form[pcb["name"]] = pcb["value"]
+                    after_cb_map = after.get("checkbox_map") or cb_map
+                    for sid in selected_sids:
+                        cb = after_cb_map.get(sid) or cb_map.get(sid)
+                        if cb:
+                            confirm_form[cb["name"]] = cb["value"]
                     if after.get("password_confirm_field") and resolved_password:
                         confirm_form[after["password_confirm_field"]] = resolved_password
                     cbtn = after["confirm_btn"]
                     confirm_form[cbtn[0]] = cbtn[1]
                     _, resp_html = self._fetch_text(
-                        dky["url"],
+                        confirm_url,
                         method="POST",
                         form_data=confirm_form,
-                        extra_headers={"Referer": dky["url"]},
+                        extra_headers={"Referer": post_url},
                     )
                     after = parse_tdtu_dky_page_html(resp_html)
 
@@ -1391,46 +1434,60 @@ class TDTULiveAdapter(PortalAdapter):
                         "message": f"Cổng TDTU yêu cầu xác minh {cap_label} trước khi đăng ký.",
                     }
 
+                post_url = urllib.parse.urljoin(dky["url"], dky.get("form_action") or dky["url"])
+                selected_sids = list(dict.fromkeys(list(already_checked) + list(to_submit)))
+
                 form_data: Dict[str, str] = dict(dky.get("hidden_inputs", {}))
                 for pcb in dky.get("page_checkboxes", []):
                     form_data[pcb["name"]] = pcb["value"]
-                for sid in already_checked:
+                for sid in selected_sids:
                     cb = cb_map.get(sid)
                     if cb:
                         form_data[cb["name"]] = cb["value"]
-                for sid in to_submit:
-                    cb = cb_map[sid]
-                    form_data[cb["name"]] = cb["value"]
                 if dky.get("captcha_field"):
                     form_data[dky["captcha_field"]] = str(ver.get("captcha_text", "")).strip()
                 if dky.get("password_confirm_field"):
                     form_data[dky["password_confirm_field"]] = resolved_password
+
+                reg_pb = dky.get("register_postback")
                 reg_btn = dky.get("register_btn")
-                if reg_btn:
+                if reg_pb:
+                    form_data["__EVENTTARGET"] = reg_pb
+                    form_data["__EVENTARGUMENT"] = ""
+                elif reg_btn:
                     form_data[reg_btn[0]] = reg_btn[1]
 
                 _, resp_html = self._fetch_text(
-                    dky["url"],
+                    post_url,
                     method="POST",
                     form_data=form_data,
                     extra_headers={"Referer": dky["url"]},
                 )
                 after = parse_tdtu_dky_page_html(resp_html)
 
-                # Auto-confirm 2-step confirmation screen when NO CAPTCHA is present
-                if after.get("confirm_btn") and not after.get("captcha_detected"):
+                # Step 2: Auto-confirm TDTU's #confirm_pass / 'Xác nhận' modal (ctl00$btnYes_Confirm) when NO CAPTCHA is present
+                already_after = set(after.get("checked_section_ids", []))
+                if after.get("confirm_btn") and not after.get("captcha_detected") and not all(s in already_after for s in to_submit):
+                    confirm_url = urllib.parse.urljoin(dky["url"], after.get("form_action") or post_url)
                     confirm_form: Dict[str, str] = dict(after.get("hidden_inputs", {}))
+                    confirm_form["__EVENTTARGET"] = ""
+                    confirm_form["__EVENTARGUMENT"] = ""
                     for pcb in after.get("page_checkboxes", []):
                         confirm_form[pcb["name"]] = pcb["value"]
+                    after_cb_map = after.get("checkbox_map") or cb_map
+                    for sid in selected_sids:
+                        cb = after_cb_map.get(sid) or cb_map.get(sid)
+                        if cb:
+                            confirm_form[cb["name"]] = cb["value"]
                     if after.get("password_confirm_field") and resolved_password:
                         confirm_form[after["password_confirm_field"]] = resolved_password
                     cbtn = after["confirm_btn"]
                     confirm_form[cbtn[0]] = cbtn[1]
                     _, resp_html = self._fetch_text(
-                        dky["url"],
+                        confirm_url,
                         method="POST",
                         form_data=confirm_form,
-                        extra_headers={"Referer": dky["url"]},
+                        extra_headers={"Referer": post_url},
                     )
                     after = parse_tdtu_dky_page_html(resp_html)
 
@@ -1488,36 +1545,72 @@ class TDTULiveAdapter(PortalAdapter):
                 if section_id not in cb_map:
                     return RegistrationResult(False, "ERROR", f"Không tìm thấy lớp {section_id} trên trang ĐKMH để hủy.")
 
-                # Keep all OTHER checked sections + agreement checkboxes, omit target section_id, and submit 'Đăng ký'
+                # Keep all OTHER checked sections + agreement checkboxes, omit target section_id, and submit 'Đăng ký' PostBack
+                post_url = urllib.parse.urljoin(dky["url"], dky.get("form_action") or dky["url"])
+                keep_sids = [sid for sid in dky.get("checked_section_ids", []) if sid != section_id]
+
                 form_data: Dict[str, str] = dict(dky.get("hidden_inputs", {}))
                 for pcb in dky.get("page_checkboxes", []):
                     form_data[pcb["name"]] = pcb["value"]
-                for sid in dky.get("checked_section_ids", []):
-                    if sid == section_id:
-                        continue
+                for sid in keep_sids:
                     cb = cb_map.get(sid)
                     if cb:
                         form_data[cb["name"]] = cb["value"]
+                if dky.get("password_confirm_field") and self._session_password:
+                    form_data[dky["password_confirm_field"]] = self._session_password
 
+                reg_pb = dky.get("register_postback")
                 reg_btn = dky.get("register_btn")
-                if reg_btn:
+                if reg_pb:
+                    form_data["__EVENTTARGET"] = reg_pb
+                    form_data["__EVENTARGUMENT"] = ""
+                elif reg_btn:
                     form_data[reg_btn[0]] = reg_btn[1]
 
                 _, resp_html = self._fetch_text(
-                    dky["url"],
+                    post_url,
                     method="POST",
                     form_data=form_data,
                     extra_headers={"Referer": dky["url"]},
                 )
                 after = parse_tdtu_dky_page_html(resp_html)
-                if after.get("courses"):
+
+                if after.get("confirm_btn") and not after.get("captcha_detected") and section_id in after.get("checked_section_ids", []):
+                    confirm_url = urllib.parse.urljoin(dky["url"], after.get("form_action") or post_url)
+                    confirm_form: Dict[str, str] = dict(after.get("hidden_inputs", {}))
+                    confirm_form["__EVENTTARGET"] = ""
+                    confirm_form["__EVENTARGUMENT"] = ""
+                    for pcb in after.get("page_checkboxes", []):
+                        confirm_form[pcb["name"]] = pcb["value"]
+                    after_cb_map = after.get("checkbox_map") or cb_map
+                    for sid in keep_sids:
+                        cb = after_cb_map.get(sid) or cb_map.get(sid)
+                        if cb:
+                            confirm_form[cb["name"]] = cb["value"]
+                    if after.get("password_confirm_field") and self._session_password:
+                        confirm_form[after["password_confirm_field"]] = self._session_password
+                    cbtn = after["confirm_btn"]
+                    confirm_form[cbtn[0]] = cbtn[1]
+                    _, resp_html = self._fetch_text(
+                        confirm_url,
+                        method="POST",
+                        form_data=confirm_form,
+                        extra_headers={"Referer": post_url},
+                    )
+                    after = parse_tdtu_dky_page_html(resp_html)
+
+                if not after.get("courses"):
+                    after = self._fetch_dky_state(force=True)
+                else:
                     after["is_json"] = False
                     after["url"] = dky["url"]
                     self._dky_cache = after
                     self._dky_cache_ts = time.monotonic()
+
                 if section_id not in after.get("checked_section_ids", []):
                     return RegistrationResult(True, "OK", f"Đã hủy lớp {section_id} thành công trên dkmh.tdtu.edu.vn!")
-                return RegistrationResult(False, "ERROR", f"Không thể hủy lớp {section_id} trên cổng TDTU.")
+                portal_alert = extract_tdtu_alert_message(resp_html)
+                return RegistrationResult(False, "ERROR", portal_alert or f"Không thể hủy lớp {section_id} trên cổng TDTU.")
             except Exception as exc:
                 return RegistrationResult(False, "ERROR", f"Lỗi hủy môn trên TDTU Live: {exc}")
 
